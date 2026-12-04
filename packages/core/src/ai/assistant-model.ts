@@ -96,7 +96,7 @@ async function callOpenAiCompatibleChat(
   const content: ChatBlock[] = [];
   if (message?.content) content.push({ type: "text", text: message.content });
   for (const [index, call] of (message?.tool_calls ?? []).entries()) {
-    let input: unknown = {};
+    let input: unknown;
     try {
       input = JSON.parse(call.function?.arguments || "{}");
     } catch {
