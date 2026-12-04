@@ -1,15 +1,24 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { aiIsOn, getAiModel, setAiTestOverrides } from "./model";
 
-afterEach(() => setAiTestOverrides({}));
+afterEach(() => {
+  setAiTestOverrides({});
+  vi.unstubAllGlobals();
+});
 const REQ = { model: "m", system: "s", user: "u", maxTokens: 100 } as never;
 
 describe("AI_API_MODE=mock (e2e only)", () => {
   it("answers fixed text with small token counts when both mock flags are set outside production", async () => {
-    const m = getAiModel({ AI_API_MODE: "mock", GOOGLE_BUSINESS_API_MODE: "mock", NODE_ENV: "development" });
+    const m = getAiModel({
+      AI_API_MODE: "mock",
+      GOOGLE_BUSINESS_API_MODE: "mock",
+      NODE_ENV: "development",
+    });
     expect(m).not.toBeNull();
     const r = await m!(REQ);
-    expect(r.text).toBe("Thank you for your review. We are glad you visited and hope to see you again.");
+    expect(r.text).toBe(
+      "Thank you for your review. We are glad you visited and hope to see you again.",
+    );
     expect(r.inputTokens).toBeGreaterThan(0);
     expect(r.inputTokens).toBeLessThan(5000);
     expect(r.outputTokens).toBeGreaterThan(0);
@@ -20,7 +29,9 @@ describe("AI_API_MODE=mock (e2e only)", () => {
   });
 
   it("is null in production even when both mock flags are set: production runs live Google, so the mock is unreachable there", () => {
-    expect(getAiModel({ AI_API_MODE: "mock", GOOGLE_BUSINESS_API_MODE: "mock", NODE_ENV: "production" })).toBeNull();
+    expect(
+      getAiModel({ AI_API_MODE: "mock", GOOGLE_BUSINESS_API_MODE: "mock", NODE_ENV: "production" }),
+    ).toBeNull();
   });
 
   it("canary: a real key still gives a model and no flags give none", () => {
@@ -29,6 +40,54 @@ describe("AI_API_MODE=mock (e2e only)", () => {
   });
 
   it("aiIsOn ignores the mock, so no other page shows AI buttons in e2e", () => {
-    expect(aiIsOn({ AI_API_MODE: "mock", GOOGLE_BUSINESS_API_MODE: "mock", NODE_ENV: "development" })).toBe(false);
+    expect(
+      aiIsOn({ AI_API_MODE: "mock", GOOGLE_BUSINESS_API_MODE: "mock", NODE_ENV: "development" }),
+    ).toBe(false);
+  });
+
+  it("uses an OpenAI-compatible chat endpoint when OPENAI_BASE_URL and OPENAI_API_KEY are set", async () => {
+    let request: { url: string; init: RequestInit } | undefined;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      request = { url, init };
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: " draft " } }],
+          usage: { prompt_tokens: 9, completion_tokens: 4 },
+        }),
+        { status: 200 },
+      );
+    });
+
+    const model = getAiModel({
+      OPENAI_BASE_URL: "https://llm.example/v1/",
+      OPENAI_API_KEY: "compatible-key",
+      OPENAI_MODEL: "custom-model",
+      ANTHROPIC_API_KEY: "anthropic-key",
+    });
+    expect(model).not.toBeNull();
+    expect(
+      aiIsOn({ OPENAI_BASE_URL: "https://llm.example/v1", OPENAI_API_KEY: "compatible-key" }),
+    ).toBe(true);
+    expect(await model!(REQ)).toEqual({ text: "draft", inputTokens: 9, outputTokens: 4 });
+    expect(request?.url).toBe("https://llm.example/v1/chat/completions");
+    expect((request?.init.headers as Record<string, string>).authorization).toBe(
+      "Bearer compatible-key",
+    );
+    expect(JSON.parse(String(request?.init.body))).toMatchObject({
+      model: "custom-model",
+      messages: [
+        { role: "system", content: "s" },
+        { role: "user", content: "u" },
+      ],
+    });
+  });
+
+  it("requires OPENAI_API_KEY when OPENAI_BASE_URL is set rather than falling back to Anthropic", () => {
+    expect(
+      getAiModel({ OPENAI_BASE_URL: "https://llm.example/v1", ANTHROPIC_API_KEY: "anthropic-key" }),
+    ).toBeNull();
+    expect(
+      aiIsOn({ OPENAI_BASE_URL: "https://llm.example/v1", ANTHROPIC_API_KEY: "anthropic-key" }),
+    ).toBe(false);
   });
 });

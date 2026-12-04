@@ -29,6 +29,8 @@ export const AI_PRICING_SOURCE = {
 /** Our own product choices. */
 export const AI_DEFAULTS = {
   model: "claude-haiku-5-5" as AiModelId,
+  /** Default model for an OpenAI Chat Completions-compatible endpoint; override with OPENAI_MODEL. */
+  openAiModel: "gpt-4o-mini",
   /** Platform-wide monthly cap in USD when AI_MONTHLY_BUDGET_USD is unset. Our choice. */
   platformMonthlyBudgetUsd: 10,
   /** Largest source text one call accepts (characters). Keeps every call far below the long-prompt price tier. */

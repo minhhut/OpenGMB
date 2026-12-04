@@ -2,7 +2,6 @@
 import { useTranslations } from "next-intl";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { aiNotice_acknowledge, aiSwitch_get } from "../app/_generated/actions";
-import { AI_NOTICE_FACTS } from "../lib/ai-notice";
 import { buttonClass, secondaryButtonClass } from "./ui";
 
 // Once this browser tab knows the person has seen the notice, it does not ask the server again.
@@ -46,18 +45,34 @@ export function useAiNotice(): { ready: () => Promise<boolean>; dialog: ReactNod
   }
 
   const dialog = open ? (
-    <div role="alertdialog" aria-labelledby="ai-notice-title" aria-describedby="ai-notice-body" className="flex flex-col gap-2 rounded-panel border border-input bg-card p-4 shadow-card" data-testid="ai-notice">
+    <div
+      role="alertdialog"
+      aria-labelledby="ai-notice-title"
+      aria-describedby="ai-notice-body"
+      className="flex flex-col gap-2 rounded-panel border border-input bg-card p-4 shadow-card"
+      data-testid="ai-notice"
+    >
       <p id="ai-notice-title" className="text-sm font-semibold">
         {t("title")}
       </p>
       <p id="ai-notice-body" className="text-sm">
-        {t("body", { days: AI_NOTICE_FACTS.retentionDays })}
+        {t("body")}
       </p>
       <div className="flex flex-wrap gap-3">
-        <button type="button" className={buttonClass} disabled={pending} onClick={() => void finish(true)}>
+        <button
+          type="button"
+          className={buttonClass}
+          disabled={pending}
+          onClick={() => void finish(true)}
+        >
           {t("continue")}
         </button>
-        <button type="button" className={secondaryButtonClass} disabled={pending} onClick={() => void finish(false)}>
+        <button
+          type="button"
+          className={secondaryButtonClass}
+          disabled={pending}
+          onClick={() => void finish(false)}
+        >
           {t("cancel")}
         </button>
       </div>

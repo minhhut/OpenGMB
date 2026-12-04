@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { aiUsage, apiTokens, auditLog, createDb, mcpProposals, reviewReplies, reviews } from "@opengmb/db";
+import {
+  aiUsage,
+  apiTokens,
+  auditLog,
+  createDb,
+  mcpProposals,
+  reviewReplies,
+  reviews,
+} from "@opengmb/db";
 import { MockGoogleClient } from "./google/mock-client";
 import { codeOf, makeKit, uniq, type Org } from "./testkit";
 import { setAiTestOverrides } from "./ai/model";
@@ -44,7 +52,13 @@ afterAll(async () => {
 });
 
 let seq = 0;
-async function mkReview(workspaceId: string, locationId: string, parent: string, comment: string, o: Org = org) {
+async function mkReview(
+  workspaceId: string,
+  locationId: string,
+  parent: string,
+  comment: string,
+  o: Org = org,
+) {
   const now = new Date();
   const [r] = await db
     .insert(reviews)
@@ -67,7 +81,12 @@ const CANARY_A = "ZQXALPHAREVIEW";
 const CANARY_B = "ZQXBRAVOREVIEW";
 const sent: ChatRequest[] = [];
 const toolUse = (calls: { name: string; input: unknown }[]): ChatResponse => ({
-  content: calls.map((c, i) => ({ type: "tool_use", id: `tu_${seq++}_${i}`, name: c.name, input: c.input })),
+  content: calls.map((c, i) => ({
+    type: "tool_use",
+    id: `tu_${seq++}_${i}`,
+    name: c.name,
+    input: c.input,
+  })),
   stopReason: "tool_use",
   inputTokens: 1_000,
   outputTokens: 100,
@@ -90,10 +109,15 @@ const useModel = (m: AiChatModel, cap = "1000") => {
   setAiTestOverrides({ env: { AI_MONTHLY_BUDGET_USD: cap } });
   setAssistantTestModel(m);
 };
-const ask = (actor = org.manager, workspaceId = org.a, text = "draft replies for this week's unreplied reviews") =>
-  runAssistantTurn(db, actor, { workspaceId, messages: [{ role: "user", text }] });
+const ask = (
+  actor = org.manager,
+  workspaceId = org.a,
+  text = "draft replies for this week's unreplied reviews",
+) => runAssistantTurn(db, actor, { workspaceId, messages: [{ role: "user", text }] });
 const resultsOf = (req: ChatRequest): ChatBlock[] =>
-  req.messages.flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === "tool_result") : []));
+  req.messages.flatMap((m) =>
+    Array.isArray(m.content) ? m.content.filter((b) => b.type === "tool_result") : [],
+  );
 const proposalRows = () => db.select().from(mcpProposals).where(eq(mcpProposals.orgId, org.orgId));
 
 beforeEach(async () => {
@@ -137,7 +161,9 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
         (req) => {
           // The model really was shown the read result.
           expect(JSON.stringify(resultsOf(req))).toContain(CANARY_A);
-          return toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: DRAFT } }]);
+          return toolUse([
+            { name: "reviewReplies_createDraft", input: { reviewId: r.id, body: DRAFT } },
+          ]);
         },
         say("I queued 1 reply for you to confirm."),
       ]),
@@ -153,17 +179,30 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
 
     const rows = (await proposalRows()).filter((p) => p.id === out.proposals[0]!.proposalId);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ action: "reviewReplies.createDraft", status: "pending", userId: org.manager.userId });
+    expect(rows[0]).toMatchObject({
+      action: "reviewReplies.createDraft",
+      status: "pending",
+      userId: org.manager.userId,
+    });
 
     // Nothing was written: no reply row, no Google reply, nothing sent to Google.
-    expect(await db.select().from(reviewReplies).where(eq(reviewReplies.reviewId, r.id))).toHaveLength(0);
+    expect(
+      await db.select().from(reviewReplies).where(eq(reviewReplies.reviewId, r.id)),
+    ).toHaveLength(0);
     const [after] = await db.select().from(reviews).where(eq(reviews.id, r.id));
     expect(after!.replyComment).toBeNull();
-    expect(mock.calls.filter((c) => /Reply|createLocalPost|patch|update/i.test(c.method))).toEqual([]);
-    expect(await db.select().from(reviewReplies).where(eq(reviewReplies.orgId, org.orgId))).toHaveLength(0);
+    expect(mock.calls.filter((c) => /Reply|createLocalPost|patch|update/i.test(c.method))).toEqual(
+      [],
+    );
+    expect(
+      await db.select().from(reviewReplies).where(eq(reviewReplies.orgId, org.orgId)),
+    ).toHaveLength(0);
 
     // Metered against the client, settled to the real cost (1000 in, 100 out per call, three calls).
-    const usage = await db.select().from(aiUsage).where(and(eq(aiUsage.workspaceId, org.a), eq(aiUsage.action, "ai.assistant")));
+    const usage = await db
+      .select()
+      .from(aiUsage)
+      .where(and(eq(aiUsage.workspaceId, org.a), eq(aiUsage.action, "ai.assistant")));
     expect(usage.length).toBeGreaterThanOrEqual(3);
     expect(usage.every((u) => u.inputTokens === 1_000 && u.purpose === "assistant")).toBe(true);
     expect(out.costMicroUsd).toBe(3 * costMicroUsd("claude-haiku-5-5", 1_000, 100));
@@ -173,7 +212,9 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
     const r = await mkReview(org.a, loc.row.id, loc.parent, "Confirm me");
     useModel(
       script([
-        toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Thanks so much." } }]),
+        toolUse([
+          { name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Thanks so much." } },
+        ]),
         say("Queued."),
       ]),
     );
@@ -181,7 +222,10 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
     const id = out.proposals[0]!.proposalId;
     // The web path: the same signed-in person, no token, applies it.
     const applied = await db.transaction((tx) =>
-      applyProposal({ tx, db, actor: org.manager, audit: async () => {}, afterCommit: () => {} }, id),
+      applyProposal(
+        { tx, db, actor: org.manager, audit: async () => {}, afterCommit: () => {} },
+        id,
+      ),
     );
     expect(applied.status).toBe("applied");
     const reply = await db.select().from(reviewReplies).where(eq(reviewReplies.reviewId, r.id));
@@ -194,17 +238,34 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
     // reviewReplies.createDraft is approval own_flow: executeToolCall would execute it.
     expect(actions.find((a) => a.name === "reviewReplies.createDraft")!.approval).toBe("own_flow");
     const r = await mkReview(org.a, loc.row.id, loc.parent, "Own flow");
-    useModel(script([toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]), say("ok")]));
+    useModel(
+      script([
+        toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]),
+        say("ok"),
+      ]),
+    );
     await ask();
-    expect(await db.select().from(reviewReplies).where(eq(reviewReplies.reviewId, r.id))).toHaveLength(0);
+    expect(
+      await db.select().from(reviewReplies).where(eq(reviewReplies.reviewId, r.id)),
+    ).toHaveLength(0);
   });
 
   it("uses one hidden token per person for its proposals", async () => {
     const r = await mkReview(org.a, loc.row.id, loc.parent, "Token");
-    useModel(script([toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]), say("ok")]));
+    useModel(
+      script([
+        toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]),
+        say("ok"),
+      ]),
+    );
     await ask();
     await ask();
-    const t = await db.select().from(apiTokens).where(and(eq(apiTokens.userId, org.manager.userId), eq(apiTokens.name, ASSISTANT.tokenName)));
+    const t = await db
+      .select()
+      .from(apiTokens)
+      .where(
+        and(eq(apiTokens.userId, org.manager.userId), eq(apiTokens.name, ASSISTANT.tokenName)),
+      );
     expect(t).toHaveLength(1);
   });
 
@@ -225,7 +286,12 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
       })
       .returning();
     const r = await mkReview(other.a, otherLoc.row.id, otherLoc.parent, "Look-alike app", other);
-    useModel(script([toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]), say("ok")]));
+    useModel(
+      script([
+        toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]),
+        say("ok"),
+      ]),
+    );
     await ask(other.manager, other.a);
     const props = await db.select().from(mcpProposals).where(eq(mcpProposals.orgId, other.orgId));
     expect(props.length).toBeGreaterThan(0);
@@ -249,9 +315,17 @@ describe("Done when: draft replies for this week's unreplied reviews", () => {
       })
       .returning();
     const r = await mkReview(other.a, otherLoc.row.id, otherLoc.parent, "Legacy token", other);
-    useModel(script([toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]), say("ok")]));
+    useModel(
+      script([
+        toolUse([{ name: "reviewReplies_createDraft", input: { reviewId: r.id, body: "Hi." } }]),
+        say("ok"),
+      ]),
+    );
     await ask(other.manager, other.a);
-    const tokens = await db.select().from(apiTokens).where(eq(apiTokens.userId, other.manager.userId));
+    const tokens = await db
+      .select()
+      .from(apiTokens)
+      .where(eq(apiTokens.userId, other.manager.userId));
     expect(tokens.map((t) => t.name)).toEqual(["Ask SynGMB assistant"]);
     const props = await db.select().from(mcpProposals).where(eq(mcpProposals.orgId, other.orgId));
     expect(props.length).toBeGreaterThan(0);
@@ -271,12 +345,21 @@ describe("privacy", () => {
     const known = new Set((await kit.auditRows(org.orgId, "ai.assistant_turn")).map((x) => x.id));
     await ask(org.manager, org.a, `please tell me about ${CANARY_B}`);
     // This turn's own row: the one that did not exist before the call.
-    const fresh = (await kit.auditRows(org.orgId, "ai.assistant_turn")).filter((x) => !known.has(x.id));
+    const fresh = (await kit.auditRows(org.orgId, "ai.assistant_turn")).filter(
+      (x) => !known.has(x.id),
+    );
     expect(fresh).toHaveLength(1);
     const row = fresh[0]!;
     expect(row.actorUserId).toBe(org.manager.userId);
-    expect(row.after).toMatchObject({ workspaceId: org.a, toolCalls: 1, toolNames: ["reviews_get"], proposals: 0 });
-    const all = JSON.stringify(await db.select().from(auditLog).where(eq(auditLog.orgId, org.orgId)));
+    expect(row.after).toMatchObject({
+      workspaceId: org.a,
+      toolCalls: 1,
+      toolNames: ["reviews_get"],
+      proposals: 0,
+    });
+    const all = JSON.stringify(
+      await db.select().from(auditLog).where(eq(auditLog.orgId, org.orgId)),
+    );
     expect(all).not.toContain(CANARY_A);
     expect(all).not.toContain(CANARY_B);
   });
@@ -292,7 +375,10 @@ describe("tenant isolation", () => {
           { name: "reviews_list", input: { workspaceId: org.b } }, // another client, named outright
           { name: "reviews_get", input: { id: theirs.id } }, // another client's review by id
           { name: "reviewReplies_createDraft", input: { reviewId: mine.id, body: "x" } }, // not a viewer tool
-          { name: "mcp_proposals_apply", input: { proposalId: "00000000-0000-4000-8000-000000000000" } },
+          {
+            name: "mcp_proposals_apply",
+            input: { proposalId: "00000000-0000-4000-8000-000000000000" },
+          },
         ]),
         say("Done."),
       ]),
@@ -382,11 +468,15 @@ describe("limits", () => {
     useModel(async () => {
       throw new Error("boom");
     });
-    const known = new Set((await db.select().from(aiUsage).where(eq(aiUsage.workspaceId, org.a))).map((u) => u.id));
+    const known = new Set(
+      (await db.select().from(aiUsage).where(eq(aiUsage.workspaceId, org.a))).map((u) => u.id),
+    );
     const out = await ask();
     expect(out.status).toBe("failed");
     // This turn's own usage row: the one that did not exist before the call.
-    const fresh = (await db.select().from(aiUsage).where(eq(aiUsage.workspaceId, org.a))).filter((u) => !known.has(u.id));
+    const fresh = (await db.select().from(aiUsage).where(eq(aiUsage.workspaceId, org.a))).filter(
+      (u) => !known.has(u.id),
+    );
     expect(fresh).toHaveLength(1);
     expect(fresh[0]!.costMicroUsd).toBe(0);
   });
@@ -399,10 +489,23 @@ describe("limits", () => {
 
   it("rejects a conversation that is too long or ends with an assistant message", async () => {
     useModel(script([say("x")]));
-    const long = Array.from({ length: ASSISTANT.maxUserMessages + 1 }, () => ({ role: "user" as const, text: "hi" }));
-    expect(await codeOf(runAssistantTurn(db, org.manager, { workspaceId: org.a, messages: long }))).toBe("INVALID_INPUT");
+    const long = Array.from({ length: ASSISTANT.maxUserMessages + 1 }, () => ({
+      role: "user" as const,
+      text: "hi",
+    }));
     expect(
-      await codeOf(runAssistantTurn(db, org.manager, { workspaceId: org.a, messages: [{ role: "user", text: "a" }, { role: "assistant", text: "b" }] })),
+      await codeOf(runAssistantTurn(db, org.manager, { workspaceId: org.a, messages: long })),
+    ).toBe("INVALID_INPUT");
+    expect(
+      await codeOf(
+        runAssistantTurn(db, org.manager, {
+          workspaceId: org.a,
+          messages: [
+            { role: "user", text: "a" },
+            { role: "assistant", text: "b" },
+          ],
+        }),
+      ),
     ).toBe("INVALID_INPUT");
   });
 });
@@ -412,18 +515,21 @@ describe("Anthropic client", () => {
     setAssistantTestModel(null);
     setAiTestOverrides({ env: { ANTHROPIC_API_KEY: "sk-test" } });
     const bodies: Record<string, unknown>[] = [];
-    vi.stubGlobal("fetch", async (_u: string, init: { body: string; headers: Record<string, string> }) => {
-      bodies.push(JSON.parse(init.body));
-      expect(init.headers["x-api-key"]).toBe("sk-test");
-      return new Response(
-        JSON.stringify({
-          content: [{ type: "tool_use", id: "t1", name: "reviews_list", input: {} }],
-          stop_reason: "tool_use",
-          usage: { input_tokens: 7, output_tokens: 3 },
-        }),
-        { status: 200 },
-      );
-    });
+    vi.stubGlobal(
+      "fetch",
+      async (_u: string, init: { body: string; headers: Record<string, string> }) => {
+        bodies.push(JSON.parse(init.body));
+        expect(init.headers["x-api-key"]).toBe("sk-test");
+        return new Response(
+          JSON.stringify({
+            content: [{ type: "tool_use", id: "t1", name: "reviews_list", input: {} }],
+            stop_reason: "tool_use",
+            usage: { input_tokens: 7, output_tokens: 3 },
+          }),
+          { status: 200 },
+        );
+      },
+    );
     const m = getAssistantModel()!;
     const res = await m({
       model: "claude-haiku-5-5",
@@ -438,6 +544,16 @@ describe("Anthropic client", () => {
     expect(bodies[0]).toMatchObject({ model: "claude-haiku-5-5", tool_choice: { type: "auto" } });
     expect((bodies[0]!.tools as unknown[]).length).toBe(1);
     vi.stubGlobal("fetch", async () => new Response("secret body", { status: 529 }));
-    await expect(m({ model: "claude-haiku-5-5", system: "", messages: [], tools: [], maxTokens: 1, timeoutMs: 100 })).rejects.toThrow(/HTTP 529/);
+    await expect(
+      m({
+        model: "claude-haiku-5-5",
+        system: "",
+        messages: [],
+        tools: [],
+        maxTokens: 1,
+        timeoutMs: 100,
+      }),
+    ).rejects.toThrow(/HTTP 529/);
+    vi.unstubAllGlobals();
   });
 });

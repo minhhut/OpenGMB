@@ -74,7 +74,7 @@ Also in the community edition:
 
 - **Rank tracking** on a geo-grid around each location, next to its competitors, with your own DataForSEO account. Add the key in the app (Rank tracking, then Usage and cost) or in `.env`.
 - **Keyword research** at `/seo/keywords`: enter a seed keyword, a country and optionally a city, and get up to 300 ideas with national difficulty, intent and cost per click, plus the city's monthly searches. It uses your own DataForSEO account, with no credits. It reads the key from `.env`.
-- **AI drafts** for replies, posts and descriptions with your own Anthropic key. No credits, no markup.
+- **AI drafts** for replies, posts and descriptions with your own Anthropic key or an OpenAI-compatible endpoint. No credits, no markup.
 - **Review requests** with tracked links, QR codes and public location pages, and no review gating.
 - **Approvals inbox**, location groups, white-label branding on reports.
 - **REST API (v1)**, outgoing webhooks, and the source of the Zapier app.
@@ -105,13 +105,13 @@ A human-in-the-loop token can draft and submit, but it cannot approve or publish
 
 ## Nothing goes live without a person
 
-| What | Rule |
-| --- | --- |
-| Posts and profile edits | Always need a person's approval |
-| Replies to 1 to 3 star reviews | Always need a person, never published automatically |
-| Replies to 4 and 5 star reviews | Need a person, unless the owner turns on auto-approve for that client |
-| Every reply, post and edit | Checked by guardrail rules first: links, emails, phone numbers, offers, bad hours, banned words. Blocks cannot be overridden; warnings must be acknowledged |
-| Healthcare and law firm clients | Extra rule packs (HIPAA-style checks for names, clinical terms and dates; legal ethics) |
+| What                            | Rule                                                                                                                                                        |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Posts and profile edits         | Always need a person's approval                                                                                                                             |
+| Replies to 1 to 3 star reviews  | Always need a person, never published automatically                                                                                                         |
+| Replies to 4 and 5 star reviews | Need a person, unless the owner turns on auto-approve for that client                                                                                       |
+| Every reply, post and edit      | Checked by guardrail rules first: links, emails, phone numbers, offers, bad hours, banned words. Blocks cannot be overridden; warnings must be acknowledged |
+| Healthcare and law firm clients | Extra rule packs (HIPAA-style checks for names, clinical terms and dates; legal ethics)                                                                     |
 
 The rules run again just before anything is sent to Google.
 
@@ -144,39 +144,39 @@ flowchart LR
   worker[Worker<br/>sync, publishing,<br/>reports, schedules] --> core
   core --> db[(PostgreSQL)]
   core --> google[Google Business<br/>Profile API]
-  core -. optional .-> ai[Anthropic API]
+  core -. optional .-> ai[Anthropic or OpenAI-compatible API]
   core -. optional .-> dfs[DataForSEO]
 ```
 
 Every surface (web, MCP, REST, worker) runs the same actions through one executor, so permissions, guardrails and the audit log apply the same way no matter who or what makes the change.
 
-| Path | What |
-| --- | --- |
-| `apps/web` | The Next.js app |
-| `apps/mcp` | The MCP server (Streamable HTTP) and REST API |
-| `apps/worker` | Background jobs: review sync, publishing, reports, schedules, Pub/Sub push |
-| `packages/core` | Auth, tenancy, the action registry, the Google client, guardrail rules, the audit log |
-| `packages/db` | Drizzle schema and migrations |
-| `deploy/selfhost` | The self-host stack (Docker Compose). Use this to run OpenGMB |
-| `integrations/zapier` | The Zapier app source |
+| Path                  | What                                                                                  |
+| --------------------- | ------------------------------------------------------------------------------------- |
+| `apps/web`            | The Next.js app                                                                       |
+| `apps/mcp`            | The MCP server (Streamable HTTP) and REST API                                         |
+| `apps/worker`         | Background jobs: review sync, publishing, reports, schedules, Pub/Sub push            |
+| `packages/core`       | Auth, tenancy, the action registry, the Google client, guardrail rules, the audit log |
+| `packages/db`         | Drizzle schema and migrations                                                         |
+| `deploy/selfhost`     | The self-host stack (Docker Compose). Use this to run OpenGMB                         |
+| `integrations/zapier` | The Zapier app source                                                                 |
 
 The `docker-compose.yml` at the repository root is only a development Postgres for contributors.
 
 ## Community edition or hosted
 
-| | Community edition (this repo) | [Hosted OpenGMB](https://opengmb.synectus.com) |
-| --- | --- | --- |
-| Price | Free, MIT | $10 a month per account, as usage credit |
-| Who runs it | You, on your server | We do |
-| Google Cloud project and API approval | Yours | Ours |
-| Clients and locations | Unlimited | Unlimited |
-| Reviews, posts, edits, reports, rank tracking | Yes | Yes |
-| Keyword research | Your own DataForSEO account, no credits | Charged from prepaid credit, price shown before each search |
-| MCP server, REST API, webhooks | Yes | Yes |
-| AI | Your Anthropic key | Included, paid from credit |
-| Teams and roles | One owner login | Yes |
-| Client portal with your branding | No | Yes |
-| Custom domains | No | Yes |
+|                                               | Community edition (this repo)                    | [Hosted OpenGMB](https://opengmb.synectus.com)              |
+| --------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------- |
+| Price                                         | Free, MIT                                        | $10 a month per account, as usage credit                    |
+| Who runs it                                   | You, on your server                              | We do                                                       |
+| Google Cloud project and API approval         | Yours                                            | Ours                                                        |
+| Clients and locations                         | Unlimited                                        | Unlimited                                                   |
+| Reviews, posts, edits, reports, rank tracking | Yes                                              | Yes                                                         |
+| Keyword research                              | Your own DataForSEO account, no credits          | Charged from prepaid credit, price shown before each search |
+| MCP server, REST API, webhooks                | Yes                                              | Yes                                                         |
+| AI                                            | Your Anthropic key or OpenAI-compatible endpoint | Included, paid from credit                                  |
+| Teams and roles                               | One owner login                                  | Yes                                                         |
+| Client portal with your branding              | No                                               | Yes                                                         |
+| Custom domains                                | No                                               | Yes                                                         |
 
 If you would rather not run servers or wait for Google's API approval, the hosted version gives you $0.50 of trial credit with no card.
 

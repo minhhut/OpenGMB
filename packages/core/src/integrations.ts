@@ -15,6 +15,8 @@ export const INTEGRATION_KEYS = [
   "ANTHROPIC_API_KEY",
   "PIXABAY_API_KEY",
   "OPENAI_API_KEY",
+  "OPENAI_BASE_URL",
+  "OPENAI_MODEL",
   "DATAFORSEO_LOGIN",
   "DATAFORSEO_PASSWORD",
   "GOOGLE_PLACES_SERVER_KEY",
@@ -27,7 +29,10 @@ export function getIntegration(key: IntegrationKey, env: Env = process.env): str
   return env[key]?.trim() || undefined;
 }
 
-export async function getIntegrationFresh(key: IntegrationKey, env: Env = process.env): Promise<string | undefined> {
+export async function getIntegrationFresh(
+  key: IntegrationKey,
+  env: Env = process.env,
+): Promise<string | undefined> {
   return getIntegration(key, env);
 }
 

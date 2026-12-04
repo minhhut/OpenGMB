@@ -30,6 +30,13 @@ export function aiEnv(): Env {
  */
 export function getAiModel(env: Env = aiEnv()): AiModel | null {
   if (override.model) return override.model;
+  const openAiBaseUrl = env.OPENAI_BASE_URL?.trim();
+  if (openAiBaseUrl) {
+    const key = env.OPENAI_API_KEY?.trim();
+    return key
+      ? (req) => callOpenAiCompatible(openAiBaseUrl, key, env.OPENAI_MODEL?.trim(), req)
+      : null;
+  }
   const key = env.ANTHROPIC_API_KEY?.trim();
   if (!key) return mockModelAllowed(env) ? mockModel : null;
   return (req) => callAnthropic(key, req);
@@ -40,7 +47,11 @@ export function getAiModel(env: Env = aiEnv()): AiModel | null {
  * outside a non-production NODE_ENV. Production runs live Google, so this can never be active there.
  */
 function mockModelAllowed(env: Env): boolean {
-  return env.AI_API_MODE === "mock" && env.GOOGLE_BUSINESS_API_MODE === "mock" && env.NODE_ENV !== "production";
+  return (
+    env.AI_API_MODE === "mock" &&
+    env.GOOGLE_BUSINESS_API_MODE === "mock" &&
+    env.NODE_ENV !== "production"
+  );
 }
 const mockModel: AiModel = async () => ({
   text: "Thank you for your review. We are glad you visited and hope to see you again.",
@@ -49,7 +60,56 @@ const mockModel: AiModel = async () => ({
 });
 
 export function aiIsOn(env: Env = aiEnv()): boolean {
-  return Boolean(env.ANTHROPIC_API_KEY?.trim());
+  return env.OPENAI_BASE_URL?.trim()
+    ? Boolean(env.OPENAI_API_KEY?.trim())
+    : Boolean(env.ANTHROPIC_API_KEY?.trim());
+}
+
+/** OpenAI Chat Completions-compatible endpoint over fetch. Errors carry the HTTP status only, never the body. */
+async function callOpenAiCompatible(
+  baseUrl: string,
+  key: string,
+  model: string | undefined,
+  req: AiRequest,
+): Promise<AiResponse> {
+  let res: Response;
+  try {
+    res = await fetch(openAiChatUrl(baseUrl), {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${key}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        model: model || AI_DEFAULTS.openAiModel,
+        max_tokens: req.maxTokens,
+        messages: [
+          { role: "system", content: req.system },
+          { role: "user", content: req.user },
+        ],
+      }),
+      signal: AbortSignal.timeout(AI_DEFAULTS.requestTimeoutMs),
+    });
+  } catch {
+    throw new CoreError("CONFLICT", "The AI service could not be reached. Try again.");
+  }
+  if (!res.ok) {
+    throw new CoreError("CONFLICT", `The AI service answered with an error (HTTP ${res.status}).`);
+  }
+  const body = (await res.json()) as {
+    choices?: { message?: { content?: string | null } }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  return {
+    text: body.choices?.[0]?.message?.content?.trim() ?? "",
+    inputTokens: body.usage?.prompt_tokens ?? 0,
+    outputTokens: body.usage?.completion_tokens ?? 0,
+  };
+}
+
+export function openAiChatUrl(baseUrl: string): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
 }
 
 /** Anthropic Messages API over fetch. Errors carry the HTTP status only, never the body. */

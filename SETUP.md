@@ -42,12 +42,12 @@ After you change `.env`, apply it with `docker compose up -d` (it recreates the 
 
 Your own API keys go in the same file. Each feature stays off until its key is set, and the rest of the app keeps working:
 
-- `ANTHROPIC_API_KEY` for AI drafts, review reply suggestions and report summaries.
+- `ANTHROPIC_API_KEY` for AI drafts, review reply suggestions and report summaries. Alternatively, set `OPENAI_BASE_URL` to the base URL of an OpenAI Chat Completions-compatible API (the app appends `/chat/completions`); this takes precedence for text AI and requires `OPENAI_API_KEY`. `OPENAI_MODEL` optionally sets the model name (defaults to `gpt-4o-mini`). If `OPENAI_BASE_URL` is unset, text AI uses Anthropic as before.
 - `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` for rank tracking and keyword research (rank tracking can also use a key saved in the app, step 5).
-- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images.
+- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images (the same key can be used for compatible text AI when `OPENAI_BASE_URL` is set). `OPENAI_BASE_URL` affects text chat only; image generation continues to use OpenAI's image API.
 - `RESEND_API_KEY` and `EMAIL_FROM` for email (step 4).
 
-You pay each of these providers directly. OpenGMB adds no charge and has no credits.
+You pay each of these providers directly. OpenGMB adds no charge and has no credits. AI usage caps and displayed estimates use the built-in Claude price table; actual charges from a custom OpenAI-compatible endpoint may differ.
 
 ## 3. Google Cloud project, OAuth client and Business Profile API
 
@@ -114,6 +114,7 @@ The first command builds the image once (a few minutes) and then starts everythi
    ```
 
    It refuses to run, and exits with an error, on an empty database.
+
 5. To use the MCP server (`POST <MCP url>/mcp`, health at `/healthz`), create an API token: in the web app at `/settings/tokens`, or `docker compose run --rm --no-deps mcp pnpm token:create you@example.com "my laptop"` (the `claude mcp add` line it prints uses the container port; replace it with your public MCP URL).
 
 ## Connect AI apps

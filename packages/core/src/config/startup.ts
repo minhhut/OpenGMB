@@ -91,6 +91,7 @@ const SECRETS: readonly Secret[] = [
   { name: "GOOGLE_PLACES_SERVER_KEY", requiredBy: [] },
   { name: "PIXABAY_API_KEY", requiredBy: [] },
   { name: "OPENAI_API_KEY", requiredBy: [] },
+  { name: "OPENAI_BASE_URL", requiredBy: [] },
   ...HOSTED_SECRETS,
 ];
 
@@ -146,7 +147,9 @@ export function buildStartupReport(service: ServiceName, env: Env = process.env)
 
   const dfsBase = env.DATAFORSEO_API_BASE?.trim();
   if (dfsBase && !(DATAFORSEO_ENDPOINTS.hosts as readonly string[]).includes(dfsBase)) {
-    problems.push(`DATAFORSEO_API_BASE must be empty or one of ${DATAFORSEO_ENDPOINTS.hosts.join(", ")}`);
+    problems.push(
+      `DATAFORSEO_API_BASE must be empty or one of ${DATAFORSEO_ENDPOINTS.hosts.join(", ")}`,
+    );
   }
 
   const modeValid = mode === "mock" || mode === "live";
