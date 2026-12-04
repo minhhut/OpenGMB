@@ -74,15 +74,19 @@ const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ total: 900, totalHits: 500, hits: [pixabayHit(11), pixabayHit(12)] });
   }
   if (new URL(u).hostname === "pixabay.com" || new URL(u).hostname === "cdn.pixabay.com") return new Response(jpeg(1880, 1253).buffer as ArrayBuffer);
-  if (u === AI_IMAGES.endpoint) {
+  if (new URL(u).pathname.endsWith("/images/generations")) {
     return json({ created: 1, data: openaiBody ?? [{ b64_json: Buffer.from(jpeg(1280, 960)).toString("base64") }], usage: { input_tokens: 40, output_tokens: 1580 } });
   }
   throw new Error(`unexpected network call ${u}`);
 }) as typeof fetch;
 
 const keys = { PIXABAY_API_KEY: "pixabay-test-key", OPENAI_API_KEY: "sk-test-key" };
-function setup(opts: { keys?: boolean } = {}) {
-  const env = { ...(opts.keys === false ? {} : keys) };
+function setup(opts: { keys?: boolean; openAiBaseUrl?: string; imageModel?: string } = {}) {
+  const env = {
+    ...(opts.keys === false ? {} : keys),
+    ...(opts.openAiBaseUrl ? { OPENAI_BASE_URL: opts.openAiBaseUrl } : {}),
+    ...(opts.imageModel ? { OPENAI_IMAGE_MODEL: opts.imageModel } : {}),
+  };
   setImageProviderOverrides({ fetch: fakeFetch, env });
   setAiTestOverrides({ env: { AI_MONTHLY_BUDGET_USD: "1000" } });
 }
@@ -208,7 +212,7 @@ describe("a draft carries the image", () => {
 
 describe("AI images", () => {
   const gen = (o: Org = org) => run(o.manager, "postImages.generate", { workspaceId: o.a, subject: SUBJECT }) as Promise<Out>;
-  const body = () => JSON.parse(String(seen.find((s) => s.url === AI_IMAGES.endpoint)!.init!.body));
+  const body = () => JSON.parse(String(seen.find((s) => new URL(s.url).pathname.endsWith("/images/generations"))!.init!.body));
 
   it("sends the configured model and size with the illustration guard, and saves an AI-flagged image", async () => {
     const r = await gen();
@@ -223,6 +227,17 @@ describe("AI images", () => {
     expect(u).toMatchObject({ action: "postImages.generate", model: AI_IMAGES.model, outputTokens: 1580 });
     expect(u!.costMicroUsd).toBe(Math.ceil((AI_IMAGES.estimatedOutputTokens * AI_IMAGES.imageOutputPerMTokMicroUsd) / 1_000_000));
   });
+
+  it("uses the configured OpenAI-compatible base URL and image model", async () => {
+    setup({ openAiBaseUrl: "https://images.example/v1/", imageModel: "image_generation" });
+    await gen();
+    const request = seen.find((item) => new URL(item.url).pathname.endsWith("/images/generations"))!;
+    expect(request.url).toBe("https://images.example/v1/images/generations");
+    expect(JSON.parse(String(request.init!.body))).toMatchObject({ model: "image_generation" });
+    const usages = await db.select().from(aiUsage).where(eq(aiUsage.orgId, org.orgId));
+    expect(usages.some((usage) => usage.model === "image_generation")).toBe(true);
+  });
+
 
   it("the prompt text never reaches the audit log", async () => {
     await gen();

@@ -18,6 +18,15 @@ export const AI_IMAGES_NOT_SET_UP = "AI images are not set up on this server";
 
 export const stockKey = () => env().PIXABAY_API_KEY?.trim() || null;
 export const aiImageKey = () => env().OPENAI_API_KEY?.trim() || null;
+export const aiImageModel = () => env().OPENAI_IMAGE_MODEL?.trim() || AI_IMAGES.model;
+
+const openAiBaseUrl = () => env().OPENAI_BASE_URL?.trim().replace(/\/+$/, "") || null;
+
+export const aiImageEndpoint = () => {
+  const base = openAiBaseUrl();
+  if (!base) return AI_IMAGES.endpoint;
+  return base.endsWith("/images/generations") ? base : `${base}/images/generations`;
+};
 
 /** The documented Pixabay hit object (only the fields we read). */
 export type PixabayHit = {
@@ -158,11 +167,11 @@ export async function generateImage(subject: string): Promise<GeneratedImage> {
   if (!key) throw new CoreError("NOT_CONFIGURED", AI_IMAGES_NOT_SET_UP);
   let res: Response;
   try {
-    res = await doFetch(AI_IMAGES.endpoint, {
+    res = await doFetch(aiImageEndpoint(), {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "content-type": "application/json" },
       body: JSON.stringify({
-        model: AI_IMAGES.model,
+        model: aiImageModel(),
         prompt: guardedPrompt(subject),
         n: 1,
         size: AI_IMAGES.size,

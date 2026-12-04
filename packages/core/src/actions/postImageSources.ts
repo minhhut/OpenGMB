@@ -9,6 +9,7 @@ import {
   AI_IMAGES_NOT_SET_UP,
   STOCK_NOT_SET_UP,
   aiImageKey,
+  aiImageModel,
   fetchStockPhoto,
   searchStock,
   stockSearchCached,
@@ -161,7 +162,7 @@ export const postImagesGenerate = defineAction({
       entityId: row.id,
       after: {
         workspaceId: input.workspaceId,
-        model: AI_IMAGES.model,
+        model: aiImageModel(),
         subjectChars: input.subject.length,
         costMicroUsd: run.costMicroUsd,
         chargedMicroUsd: run.chargedMicroUsd,

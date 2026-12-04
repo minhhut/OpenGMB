@@ -6,7 +6,7 @@ import { aiEnv } from "../ai/model";
 import { lockAiBudget, platformSpentMicroUsd, workspaceCapMicroUsd, workspaceSpentMicroUsd } from "../ai/usage";
 import { assertCredit, debit, withMarkupMicro } from "../billing";
 import { AI_IMAGES } from "../config/post-image-sources";
-import { generateImage, type GeneratedImage } from "./providers";
+import { aiImageModel, generateImage, type GeneratedImage } from "./providers";
 
 /** What one AI image costs us, in micro-USD: the output-token estimate at the model's output rate, rounded up. */
 export const aiImageCostMicroUsd = (): number =>
@@ -50,7 +50,7 @@ export async function runImageGeneration(
       userId: actor.userId,
       action: "postImages.generate",
       purpose: "post_image",
-      model: AI_IMAGES.model,
+      model: aiImageModel(),
       inputTokens: image.inputTokens ?? 0,
       outputTokens: image.outputTokens ?? AI_IMAGES.estimatedOutputTokens,
       costMicroUsd: cost,

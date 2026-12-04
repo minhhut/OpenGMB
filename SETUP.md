@@ -44,10 +44,10 @@ Your own API keys go in the same file. Each feature stays off until its key is s
 
 - `ANTHROPIC_API_KEY` for AI drafts, review reply suggestions and report summaries. Alternatively, set `OPENAI_BASE_URL` to the base URL of an OpenAI Chat Completions-compatible API (the app appends `/chat/completions`); this takes precedence for text AI and requires `OPENAI_API_KEY`. `OPENAI_MODEL` optionally sets the model name (defaults to `gpt-4o-mini`). If `OPENAI_BASE_URL` is unset, text AI uses Anthropic as before.
 - `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` for rank tracking and keyword research (rank tracking can also use a key saved in the app, step 5).
-- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images (the same key can be used for compatible text AI when `OPENAI_BASE_URL` is set). `OPENAI_BASE_URL` affects text chat only; image generation continues to use OpenAI's image API.
+- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images (the same key is used for compatible text AI when `OPENAI_BASE_URL` is set). With `OPENAI_BASE_URL`, image generation posts to `/images/generations` relative to that base; the endpoint must implement the OpenAI Images API. `OPENAI_IMAGE_MODEL` optionally selects the image model supported by that endpoint.
 - `RESEND_API_KEY` and `EMAIL_FROM` for email (step 4).
 
-You pay each of these providers directly. OpenGMB adds no charge and has no credits. AI usage caps and displayed estimates use the built-in Claude price table; actual charges from a custom OpenAI-compatible endpoint may differ.
+You pay each of these providers directly. OpenGMB adds no charge and has no credits. Text AI caps and estimates use the built-in Claude price table, and image estimates use the built-in GPT image rates; actual charges from a custom OpenAI-compatible endpoint may differ.
 
 ## 3. Google Cloud project, OAuth client and Business Profile API
 
