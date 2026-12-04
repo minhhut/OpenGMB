@@ -1,6 +1,6 @@
 import { AI_DEFAULTS, type AiModelId } from "../config/ai-models";
 import { CoreError } from "../errors";
-import { aiEnv, openAiChatUrl } from "./model";
+import { aiEnv, postOpenAiChat } from "./model";
 
 /** Internal assistant block format; provider adapters translate tool_use/tool_result for their API. */
 export type ChatBlock = { type: string; [k: string]: unknown };
@@ -56,10 +56,10 @@ async function callOpenAiCompatibleChat(
 ): Promise<ChatResponse> {
   let res: Response;
   try {
-    res = await fetch(openAiChatUrl(baseUrl), {
-      method: "POST",
-      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
-      body: JSON.stringify({
+    res = await postOpenAiChat(
+      baseUrl,
+      key,
+      {
         model: model || AI_DEFAULTS.openAiModel,
         max_tokens: req.maxTokens,
         messages: toOpenAiMessages(req),
@@ -72,9 +72,9 @@ async function callOpenAiCompatibleChat(
           },
         })),
         tool_choice: "auto",
-      }),
-      signal: AbortSignal.timeout(req.timeoutMs),
-    });
+      },
+      req.timeoutMs,
+    );
   } catch {
     throw new CoreError("CONFLICT", "The AI service could not be reached. Try again.");
   }

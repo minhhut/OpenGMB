@@ -74,22 +74,19 @@ async function callOpenAiCompatible(
 ): Promise<AiResponse> {
   let res: Response;
   try {
-    res = await fetch(openAiChatUrl(baseUrl), {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${key}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
+    res = await postOpenAiChat(
+      baseUrl,
+      key,
+      {
         model: model || AI_DEFAULTS.openAiModel,
         max_tokens: req.maxTokens,
         messages: [
           { role: "system", content: req.system },
           { role: "user", content: req.user },
         ],
-      }),
-      signal: AbortSignal.timeout(AI_DEFAULTS.requestTimeoutMs),
-    });
+      },
+      AI_DEFAULTS.requestTimeoutMs,
+    );
   } catch {
     throw new CoreError("CONFLICT", "The AI service could not be reached. Try again.");
   }
@@ -110,6 +107,32 @@ async function callOpenAiCompatible(
 export function openAiChatUrl(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, "");
   return base.endsWith("/chat/completions") ? base : `${base}/chat/completions`;
+}
+
+/** Retry only when a provider explicitly requires the newer Chat Completions token-limit field. */
+export async function postOpenAiChat(
+  baseUrl: string,
+  key: string,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<Response> {
+  const send = (payload: Record<string, unknown>) =>
+    fetch(openAiChatUrl(baseUrl), {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  const response = await send(body);
+  if (response.status !== 400 || !Object.hasOwn(body, "max_tokens")) return response;
+  const payload = (await response.clone().json().catch(() => null)) as
+    | { error?: { code?: string; param?: string } }
+    | null;
+  if (payload?.error?.code !== "unsupported_parameter" || payload.error.param !== "max_tokens") {
+    return response;
+  }
+  const { max_tokens, ...rest } = body;
+  return send({ ...rest, max_completion_tokens: max_tokens });
 }
 
 /** Anthropic Messages API over fetch. Errors carry the HTTP status only, never the body. */

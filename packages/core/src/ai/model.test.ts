@@ -82,6 +82,38 @@ describe("AI_API_MODE=mock (e2e only)", () => {
     });
   });
 
+  it("retries with max_completion_tokens when the provider rejects max_tokens", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      bodies.push(body);
+      if (bodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            error: { code: "unsupported_parameter", param: "max_tokens", message: "Use max_completion_tokens instead." },
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "OK" } }], usage: { prompt_tokens: 2, completion_tokens: 1 } }),
+        { status: 200 },
+      );
+    });
+
+    const model = getAiModel({
+      OPENAI_BASE_URL: "https://llm.example/openai/v1",
+      OPENAI_API_KEY: "compatible-key",
+      OPENAI_MODEL: "gpt-6-luna",
+    });
+    expect(
+          await model!({ model: "claude-haiku-5-5", system: "s", user: "u", maxTokens: 16 }),
+        ).toMatchObject({ text: "OK" });
+    expect(bodies[0]).toHaveProperty("max_tokens", 16);
+    expect(bodies[1]).toHaveProperty("max_completion_tokens", 16);
+    expect(bodies[1]).not.toHaveProperty("max_tokens");
+  });
+
   it("requires OPENAI_API_KEY when OPENAI_BASE_URL is set rather than falling back to Anthropic", () => {
     expect(
       getAiModel({ OPENAI_BASE_URL: "https://llm.example/v1", ANTHROPIC_API_KEY: "anthropic-key" }),
