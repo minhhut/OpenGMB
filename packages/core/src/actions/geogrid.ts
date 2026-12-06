@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import {
   competitorProfiles,
@@ -19,7 +19,7 @@ import {
   type Tx,
 } from "@opengmb/db";
 import { AccessError, authorize, workspaceScope, type Actor } from "../actor";
-import { GEOGRID_DEFAULTS, GEOGRID_PRICING, GEOGRID_SPEEDS, taskPriceUsd, GRID_SPEEDS, type GridSpeed } from "../config/geogrid";
+import { GEOGRID_DEFAULTS, GEOGRID_PRICING, GEOGRID_SERP, GEOGRID_SPEEDS, taskPriceUsd, GRID_SPEEDS, type GridSpeed } from "../config/geogrid";
 import { CoreError } from "../errors";
 import { competitorTable, runSummary, type Competitor } from "../geogrid/analytics";
 import { diffProfiles, weeklyRefreshEstimateUsd, type StoredProfile } from "../competitors/profiles";
@@ -34,7 +34,7 @@ import {
 } from "../geogrid/cost";
 import { hasByoKey } from "../geogrid/byo";
 import { createLiveDriverRegistry, normalizeDomain, type DriverRegistry } from "../geogrid/drivers";
-import { buildGrid } from "../geogrid/math";
+import { buildGrid, centreOf } from "../geogrid/math";
 import { resolveScanCenter, scanLocate } from "../geogrid/quick-scan-center";
 import { pointCount, requestGridRuns } from "../geogrid/run";
 import { nextScheduledRunAt } from "../geogrid/schedule";
@@ -45,6 +45,7 @@ import { roleHasPermission } from "../permissions";
 /** Used for labels, flags and cost estimates only; the worker owns the driver that does the work. */
 let drivers: DriverRegistry = createLiveDriverRegistry();
 /** Test seam: lets a test make the action layer see a live data source without any network. */
+export const geogridDrivers = (): DriverRegistry => drivers;
 export function setGeogridDriversForTests(r: DriverRegistry | null) {
   drivers = r ?? createLiveDriverRegistry();
 }
@@ -73,6 +74,9 @@ const driverInfo = (id: ConfigRow["driverId"]) => {
   const d = drivers(id);
   return { driverLabel: d.label, isMapsRank: d.isMapsRank };
 };
+
+/** The kinds the geo-grid tools list. A site rank tracker (SEO7) is read through seo.sites.get instead. */
+const k4Kinds = ["tracker", "quick_scan", "keyword_rank"] as const;
 
 const configOut = z.object({
   id: z.string(),
@@ -104,17 +108,24 @@ const configOut = z.object({
   competitorSkippedNoPlaceId: z.number(),
   /** What one refresh can cost the org (up to the top 10 competitors, incl. markup). Null unless the role has geogrid:cost. */
   competitorRefreshEstimateUsd: z.number().nullable(),
+  /** True when the organization's own DataForSEO key pays for the refresh: the estimate is DataForSEO's price and OpenGMB charges nothing. */
+  competitorRefreshOwnKey: z.boolean(),
   pointCount: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
 
-/** Cost of one competitor refresh at the org's markup; null for roles without geogrid:cost. */
-async function refreshEstimateFor(tx: Tx, actor: Actor): Promise<number | null> {
-  return roleHasPermission(actor.role, "geogrid:cost") ? weeklyRefreshEstimateUsd((await getGridBilling(tx, actor.orgId)).markupPercent) : null;
+/**
+ * Cost of one competitor refresh; usd is null for roles without geogrid:cost. With the organization's own DataForSEO key
+ * the price is DataForSEO's (no markup) and ownKey is true: OpenGMB charges nothing, so the screens say who is billed.
+ */
+async function refreshEstimateFor(tx: Tx, actor: Actor): Promise<{ usd: number | null; ownKey: boolean }> {
+  const ownKey = await hasByoKey(tx, actor.orgId);
+  if (!roleHasPermission(actor.role, "geogrid:cost")) return { usd: null, ownKey };
+  return { usd: weeklyRefreshEstimateUsd(ownKey ? 0 : (await getGridBilling(tx, actor.orgId)).markupPercent), ownKey };
 }
 
-const configToOut = (c: ConfigRow, refreshEstimateUsd: number | null): z.input<typeof configOut> => ({
+const configToOut = (c: ConfigRow, refresh: { usd: number | null; ownKey: boolean }): z.input<typeof configOut> => ({
   id: c.id,
   workspaceId: c.workspaceId,
   kind: c.kind,
@@ -123,8 +134,8 @@ const configToOut = (c: ConfigRow, refreshEstimateUsd: number | null): z.input<t
   favoriteKeywords: c.favoriteKeywords,
   gridSize: c.gridSize,
   radiusM: c.radiusM,
-  centerLat: c.centerLat,
-  centerLng: c.centerLng,
+  centerLat: centreOf(c).lat,
+  centerLng: centreOf(c).lng,
   targetName: c.targetName,
   targetPlaceId: c.targetPlaceId,
   driverId: c.driverId,
@@ -138,7 +149,8 @@ const configToOut = (c: ConfigRow, refreshEstimateUsd: number | null): z.input<t
   competitorRefresh: c.competitorRefresh,
   competitorRefreshedAt: c.competitorRefreshedAt ? c.competitorRefreshedAt.toISOString() : null,
   competitorSkippedNoPlaceId: c.competitorSkippedNoPlaceId,
-  competitorRefreshEstimateUsd: refreshEstimateUsd,
+  competitorRefreshEstimateUsd: refresh.usd,
+  competitorRefreshOwnKey: refresh.ownKey,
   pointCount: pointCount(c),
   createdAt: c.createdAt.toISOString(),
   updatedAt: c.updatedAt.toISOString(),
@@ -202,10 +214,11 @@ async function loadConfig(tx: Tx, actor: Actor, id: string): Promise<ConfigRow> 
   const [c] = await tx
     .select()
     .from(gridConfigs)
-    .where(and(eq(gridConfigs.id, id), eq(gridConfigs.orgId, actor.orgId)));
+    // A site rank tracker (SEO7) belongs to seo.rank.*, not to the geo-grid tools: to them it does not exist.
+    .where(and(eq(gridConfigs.id, id), eq(gridConfigs.orgId, actor.orgId), ne(gridConfigs.kind, "site_rank")));
   const scope = workspaceScope(actor);
   if (!c || (scope !== "all" && !scope.includes(c.workspaceId))) {
-    throw new AccessError("NOT_FOUND", "Geo-grid configuration not found");
+    throw new AccessError("NOT_FOUND", "Geo-grid configuration not found", { reason: "not_found_in_workspace", resource: "geo_grid_configuration" });
   }
   return c;
 }
@@ -215,7 +228,7 @@ async function loadRun(tx: Tx, actor: Actor, id: string) {
     .select()
     .from(gridRuns)
     .where(and(eq(gridRuns.id, id), eq(gridRuns.orgId, actor.orgId)));
-  if (!r) throw new AccessError("NOT_FOUND", "Geo-grid run not found");
+  if (!r) throw new AccessError("NOT_FOUND", "Geo-grid run not found", { reason: "not_found_in_workspace", resource: "geo_grid_run" });
   const config = await loadConfig(tx, actor, r.configId);
   return { run: r, config };
 }
@@ -232,7 +245,8 @@ type Shape = Pick<
 
 /** Cross-field rules; throws INVALID_INPUT. buildGrid checks size, radius and coordinates. */
 function validateShape(s: Shape) {
-  buildGrid({ lat: s.centerLat, lng: s.centerLng, size: s.gridSize, radiusM: s.radiusM });
+  const c = centreOf(s);
+  buildGrid({ lat: c.lat, lng: c.lng, size: s.gridSize, radiusM: s.radiusM });
   if (s.driverId === "places_relevance" && !s.targetPlaceId) {
     throw new CoreError(
       "INVALID_INPUT",
@@ -264,7 +278,7 @@ export const geogridConfigsList = defineAction({
   input: z.object({
     workspaceId: z.uuid().optional(),
     locationId: z.uuid().optional(),
-    kind: z.enum(gridConfigKinds).default("tracker"),
+    kind: z.enum(k4Kinds).default("tracker"),
   }),
   output: z.object({ configs: z.array(configOut) }),
   permission: "geogrid:read",
@@ -384,7 +398,7 @@ export const geogridConfigsCreate = defineAction({
       .select()
       .from(locations)
       .where(and(eq(locations.id, input.locationId), eq(locations.orgId, actor.orgId)));
-    if (!loc) throw new AccessError("NOT_FOUND", "Location not found");
+    if (!loc) throw new AccessError("NOT_FOUND", "Location not found", { reason: "not_found_in_workspace", resource: "location" });
     authorize(actor, "geogrid:manage", { workspaceId: loc.workspaceId });
     if (loc.status !== "active") throw new CoreError("INVALID_INPUT", "Location is inactive");
     const values = {
@@ -527,7 +541,7 @@ export const geogridConfigsDelete = defineAction({
 export const geogridPreview = defineAction({
   name: "geogrid.preview",
   description:
-    "Cost preview before running (driverId 'dataforseo_serp' prices keyword rank checks: gridSize 1, one Google search per keyword, up to 25 keywords, two SERP pages each): estimate = points (gridSize squared) x keywordCount x the driver's per-task price x (1 + the org's markup). Pass speed ('standard' or 'fast', default the org's default speed) to price one speed; `speeds` always lists every speed side by side (standard: normal queue, about 5 min, $0.0006/task; fast: DataForSEO high priority, about 1 min, $0.0012/task). Returns the estimate, this UTC month's spend so far (queued and running runs count at their estimate), the monthly budget, what remains, and wouldExceed. The relevance check (places_relevance) is free and not Maps rank. Needs geogrid:cost (owner, admin, manager; hidden from client roles).",
+    "Cost preview before running (driverId 'dataforseo_serp' prices keyword rank checks: gridSize 1, one Google search per keyword, up to 25 keywords, " + GEOGRID_SERP.pages + " SERP pages each: the top " + GEOGRID_SERP.depth + " results plus one page for repairing poisoned Google pages): estimate = points (gridSize squared) x keywordCount x the driver's per-task price x (1 + the org's markup). Pass speed ('standard' or 'fast', default the org's default speed) to price one speed; `speeds` always lists every speed side by side (standard: normal queue, about 5 min; fast: DataForSEO high priority, about 1 min). The data-source prices are per Google results page: Maps tasks cost one page (standard $" + GEOGRID_SPEEDS.standard.perTaskUsd + ", fast $" + GEOGRID_SPEEDS.fast.perTaskUsd + " per task); a keyword rank check (driverId 'dataforseo_serp') buys " + GEOGRID_SERP.pages + " pages, so its perTaskUsd is $" + taskPriceUsd("dataforseo_serp", "standard") + " standard and $" + taskPriceUsd("dataforseo_serp", "fast") + " fast before the markup (about $" + estimateCostUsd({ driverId: "dataforseo_serp", points: 1, keywordCount: 1, markupPercent: GEOGRID_DEFAULTS.markupPercent }) + " and $" + estimateCostUsd({ driverId: "dataforseo_serp", points: 1, keywordCount: 1, markupPercent: GEOGRID_DEFAULTS.markupPercent, speed: "fast" }) + " at the default " + GEOGRID_DEFAULTS.markupPercent + "% markup). Returns the estimate, this UTC month's spend so far (queued and running runs count at their estimate), the monthly budget, what remains, and wouldExceed. The relevance check (places_relevance) is free and not Maps rank. Needs geogrid:cost (owner, admin, manager; hidden from client roles).",
   input: z.object({
     driverId: driverEnum,
     gridSize: z.number().int().min(1).max(13),
@@ -674,7 +688,7 @@ export const geogridQuickScansCreate = defineAction({
       .select({ id: workspaces.id })
       .from(workspaces)
       .where(and(eq(workspaces.id, input.workspaceId), eq(workspaces.orgId, actor.orgId)));
-    if (!ws) throw new AccessError("NOT_FOUND", "Workspace not found");
+    if (!ws) throw new AccessError("NOT_FOUND", "Workspace not found", { reason: "not_found_in_workspace", resource: "workspace" });
     authorize(actor, "geogrid:manage", { workspaceId: ws.id });
     if (!PLACE_ID.test(input.placeId)) {
       throw new CoreError("INVALID_INPUT", "That does not look like a Google place id");
@@ -739,7 +753,7 @@ export const geogridRunsList = defineAction({
   input: z.object({
     configId: z.uuid().optional(),
     workspaceId: z.uuid().optional(),
-    kind: z.enum(gridConfigKinds).default("tracker"),
+    kind: z.enum(k4Kinds).default("tracker"),
     limit: z.number().int().min(1).max(200).default(50),
   }),
   output: z.object({ runs: z.array(runOut) }),
@@ -848,10 +862,10 @@ export const geogridRunsGet = defineAction({
       stored.length > 0 || !open
         ? stored
         : config.kind === "keyword_rank"
-          ? [{ row: 0, col: 0, lat: config.centerLat, lng: config.centerLng, rank: null, top3: false, competitors: [], pending: true }]
+          ? [{ row: 0, col: 0, lat: centreOf(config).lat, lng: centreOf(config).lng, rank: null, top3: false, competitors: [], pending: true }]
           : buildGrid({
-            lat: config.centerLat,
-            lng: config.centerLng,
+            lat: centreOf(config).lat,
+            lng: centreOf(config).lng,
             size: config.gridSize,
             radiusM: config.radiusM,
           }).map((g) => ({ ...g, rank: null, top3: false, competitors: [], pending: true }));
@@ -1066,7 +1080,7 @@ const profileOut = z.object({
 export const geogridCompetitorProfiles = defineAction({
   name: "geogrid.competitors.profiles",
   description:
-    "Profiles of a geo-grid tracker's top competitors (up to 10 by appearances), refreshed on their own schedule (the tracker's competitorRefresh, off unless chosen): primary and additional Google categories, photo count, rating and review count, the newest of their 10 most recent posts and how many came back (recentPostsCount, capped at 10, not a lifetime total), and what changed since the previous refresh (photos added, categories added or removed, new post). dataSource is fixture, sandbox or live and changes are only computed between profiles of the same source. refresh tells when the last refresh ran and how many top competitors were skipped for having no Google place id; estimatedRefreshUsd (the most one refresh can cost, markup included) is null unless the role has geogrid:cost. Reads stored data only. Needs geogrid:read.",
+    "Profiles of a geo-grid tracker's top competitors (up to 10 by appearances), refreshed on their own schedule (the tracker's competitorRefresh, off unless chosen): primary and additional Google categories, photo count, rating and review count, the newest of their 10 most recent posts and how many came back (recentPostsCount, capped at 10, not a lifetime total), and what changed since the previous refresh (photos added, categories added or removed, new post). dataSource is fixture, sandbox or live and changes are only computed between profiles of the same source. refresh tells when the last refresh ran and how many top competitors were skipped for having no Google place id; estimatedRefreshUsd (the most one refresh can cost, markup included) is null unless the role has geogrid:cost; estimatedRefreshOwnKey is true when the organization's own DataForSEO key pays, and then the figure is DataForSEO's price and OpenGMB charges nothing. Reads stored data only. Needs geogrid:read.",
   input: z.object({ configId: z.uuid() }),
   output: z.object({
     configId: z.string(),
@@ -1076,6 +1090,7 @@ export const geogridCompetitorProfiles = defineAction({
       refreshedAt: z.string().nullable(),
       skippedNoPlaceId: z.number(),
       estimatedRefreshUsd: z.number().nullable(),
+      estimatedRefreshOwnKey: z.boolean(),
     }),
     profiles: z.array(profileOut),
   }),
@@ -1083,11 +1098,13 @@ export const geogridCompetitorProfiles = defineAction({
   kind: "read",
   async handler({ tx, actor }, input) {
     const config = await loadConfig(tx, actor, input.configId);
+    const estimate = await refreshEstimateFor(tx, actor);
     const refresh = {
       schedule: config.competitorRefresh,
       refreshedAt: config.competitorRefreshedAt ? config.competitorRefreshedAt.toISOString() : null,
       skippedNoPlaceId: config.competitorSkippedNoPlaceId,
-      estimatedRefreshUsd: await refreshEstimateFor(tx, actor),
+      estimatedRefreshUsd: estimate.usd,
+      estimatedRefreshOwnKey: estimate.ownKey,
     };
     const snaps = await tx
       .select({ placeId: gridCompetitorSnapshots.placeId, day: gridCompetitorSnapshots.snapshotDate, source: gridCompetitorSnapshots.dataSource })
@@ -1147,6 +1164,8 @@ const settingsOut = z.object({
   defaultCompetitorRefresh: refreshDefaultEnum,
   /** The most one weekly competitor refresh costs a tracker, markup included. */
   weeklyRefreshEstimateUsd: z.number(),
+  /** True when the organization's own DataForSEO key pays: the estimate is DataForSEO's price, without markup, and OpenGMB charges nothing. */
+  weeklyRefreshOwnKey: z.boolean(),
   speeds: z.array(
     z.object({
       speed: speedEnum,
@@ -1174,12 +1193,14 @@ const settingsOut = z.object({
 
 async function readSettings(tx: Tx, actor: Actor): Promise<z.input<typeof settingsOut>> {
   const b = await getGridBilling(tx, actor.orgId);
+  const ownKey = await hasByoKey(tx, actor.orgId);
   return {
     monthlyBudgetUsd: b.monthlyBudgetUsd,
     markupPercent: b.markupPercent,
     defaultSpeed: b.defaultSpeed,
     defaultCompetitorRefresh: b.defaultCompetitorRefresh,
-    weeklyRefreshEstimateUsd: weeklyRefreshEstimateUsd(b.markupPercent),
+    weeklyRefreshEstimateUsd: weeklyRefreshEstimateUsd(ownKey ? 0 : b.markupPercent),
+    weeklyRefreshOwnKey: ownKey,
     speeds: GRID_SPEEDS.map((s) => ({
       speed: s,
       perTaskUsd: GEOGRID_SPEEDS[s].perTaskUsd,
@@ -1206,7 +1227,7 @@ async function readSettings(tx: Tx, actor: Actor): Promise<z.input<typeof settin
 export const geogridSettingsGet = defineAction({
   name: "geogrid.settings.get",
   description:
-    "The organization's geo-grid billing settings: monthly budget (USD), markup percent on the data-source price, this month's spend, and the available data sources with their per-task price and its source. Defaults apply until an owner or admin changes them. Needs geogrid:cost (owner, admin, manager; hidden from client roles).",
+    "The organization's geo-grid billing settings: monthly budget (USD), markup percent on the data-source price, this month's spend, and the available data sources with their per-task price (one Google Maps search; keyword rank checks are priced by geogrid.preview with driverId 'dataforseo_serp') and its source. Defaults apply until an owner or admin changes them. Needs geogrid:cost (owner, admin, manager; hidden from client roles).",
   input: z.object({}),
   output: settingsOut,
   permission: "geogrid:cost",

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import { competitorProfiles, competitorProfileTasks, gridConfigs, gridPoints, gridRuns, locations, platformDfsSpend, type Db } from "@opengmb/db";
 import { usdToMicro } from "../ai/money";
 import { CreditExhaustedError, assertCredit, debit } from "../billing";
@@ -16,7 +16,7 @@ import {
   roundUpUsd,
 } from "../geogrid/cost";
 import { DfsAccountError } from "../geogrid/drivers/errors";
-import { rankSource, type RankSource } from "../geogrid/drivers/source";
+import { orgDataForSeoCredentials, orgDfsMode, type RankSource } from "../geogrid/drivers/source";
 import { isDue } from "../geogrid/schedule";
 import { sendAlert } from "../monitoring/alert";
 import { workerAudit } from "../reviews/reply-state";
@@ -32,6 +32,7 @@ import {
   type ProfileTransport,
 } from "./profiles";
 import { orgIsActive } from "../account-state";
+import { sanitizeMessage } from "../monitoring/sanitize";
 
 export const COMPETITOR_REFRESH_QUEUE = "competitors.profiles_refresh";
 export const COMPETITOR_REFRESH_CRON = "30 5 * * *";
@@ -58,9 +59,16 @@ export type RefreshOutcome =
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
 
-function transportFor(source: RankSource, deps: RefreshDeps): ProfileTransport {
-  return deps.transport ?? (source === "fixture" ? fixtureProfileTransport() : liveProfileTransport());
+function transportFor(source: RankSource, deps: Pick<RefreshDeps, "transport">, ownKey?: ReturnType<typeof orgDataForSeoCredentials>): ProfileTransport {
+  return deps.transport ?? (source === "fixture" ? fixtureProfileTransport() : liveProfileTransport(ownKey ? { credentials: ownKey } : {}));
 }
+
+/** The organization's own key for collecting a task it posted. A deleted key fails the task by name, and never falls back to ours. */
+const ownKeyOrFail = (db: Db, orgId: string) => async () => {
+  const creds = await orgDataForSeoCredentials(db, orgId)();
+  if (!creds) throw new Error("The organization's DataForSEO key was removed, so this answer cannot be fetched");
+  return creds;
+};
 
 async function regionOfTracker(db: Db, orgId: string, locationId: string): Promise<string | null> {
   const [loc] = await db.select().from(locations).where(and(eq(locations.id, locationId), eq(locations.orgId, orgId)));
@@ -98,10 +106,18 @@ async function topFor(db: Db, config: typeof gridConfigs.$inferSelect, source: R
  */
 export async function refreshCompetitorProfiles(db: Db, configId: string, deps: RefreshDeps = {}): Promise<RefreshOutcome> {
   const now = deps.now ?? new Date();
-  const source = deps.source ?? rankSource();
   const [config] = await db.select().from(gridConfigs).where(eq(gridConfigs.id, configId));
+  // The organization comes from the config row. Its own key (if saved) makes the refresh live even on a server with no key.
+  const mode = config ? await orgDfsMode(db, config.orgId) : null;
+  const source = deps.source ?? mode?.source ?? "fixture";
+  const byo = !!mode?.byo && source !== "fixture";
   if (!config || config.kind !== "tracker" || !config.active || !isDue(config.competitorRefresh, config.competitorRefreshedAt, now)) {
     return { outcome: "not_due" };
+  }
+  // FX6: a location removed from OpenGMB stops costing money (paid profile lookups included).
+  if (config.locationId) {
+    const [loc] = await db.select({ status: locations.status }).from(locations).where(eq(locations.id, config.locationId));
+    if (!loc || loc.status !== "active") return { outcome: "not_due" };
   }
   const found = await topFor(db, config, source);
   if (!found) return { outcome: "no_scan_data" }; // nothing scanned yet from this source: try again tomorrow
@@ -132,9 +148,11 @@ export async function refreshCompetitorProfiles(db: Db, configId: string, deps: 
 
   // Gate (live only): org budget, credit balance, platform cap. Cost is reserved before any call is made.
   const live = source === "live";
+  // An own-key refresh is at cost to the customer: no budget, credit or platform cap, no spend row, no debit.
+  const billed = live && !byo;
   let spendIds: string[] = [];
   let markup = 0;
-  if (live) {
+  if (billed) {
     const estimate = refreshCostUsd(fresh.length, 0);
     try {
       spendIds = await db.transaction(async (tx) => {
@@ -168,7 +186,7 @@ export async function refreshCompetitorProfiles(db: Db, configId: string, deps: 
   }
 
   // Provider calls, no transaction open. A refusal of our account is ours to fix: alert and keep the schedule due.
-  const transport = transportFor(source, deps);
+  const transport = transportFor(source, deps, byo ? orgDataForSeoCredentials(db, config.orgId) : undefined);
   // The tracked business's country decides the DataForSEO location; fixtures need none.
   const locationCode = dfsLocationCodeFor(source === "fixture" || !config.locationId ? null : await regionOfTracker(db, config.orgId, config.locationId));
   const posted: { kind: ProfileKind; task: PostedTask }[] = [];
@@ -180,11 +198,25 @@ export async function refreshCompetitorProfiles(db: Db, configId: string, deps: 
       }
     }
   } catch (e) {
-    if (e instanceof DfsAccountError) {
+    if (e instanceof DfsAccountError && !byo) {
       await (deps.alert ?? sendAlert)(
         `Competitor profiles: DataForSEO refused our account (${e.code})`,
         `Tracker ${config.id} could not submit competitor profile tasks: ${e.message}. Check the balance, the daily cost limit and the IP whitelist in the DataForSEO dashboard.`,
       ).catch((err) => console.error("[competitors] alert failed", err));
+    }
+    // An organization's own account refusing is theirs to fix: one audit row, and the refresh counts as done for this period.
+    if (e instanceof DfsAccountError && byo && posted.length === 0) {
+      await db.transaction(async (tx) => {
+        await markRefreshed(tx);
+        await workerAudit(tx, config.orgId)({
+          action: "geogrid.competitor_refresh_skipped",
+          entityType: "grid_config",
+          entityId: config.id,
+          before: null,
+          after: { reason: "own_key_refused", message: e.message },
+        });
+      });
+      return { outcome: "failed" };
     }
     // Tasks already accepted before the failure are still recorded below and still charged.
     if (posted.length === 0) {
@@ -197,7 +229,7 @@ export async function refreshCompetitorProfiles(db: Db, configId: string, deps: 
   const accepted = posted.filter((p) => p.task.ref);
   const unit = (kind: ProfileKind, t: PostedTask) =>
     t.costUsd > 0 ? t.costUsd : kind === "info" ? COMPETITOR_PROFILES.dataforseo.info.standardUsd : COMPETITOR_PROFILES.dataforseo.updates.taskUsd + COMPETITOR_PROFILES.dataforseo.updates.per10UpdatesUsd;
-  const chargeOf = (kind: ProfileKind, t: PostedTask) => (live ? roundUpUsd(unit(kind, t) * (1 + markup / 100)) : 0);
+  const chargeOf = (kind: ProfileKind, t: PostedTask) => (billed ? roundUpUsd(unit(kind, t) * (1 + markup / 100)) : 0);
   const providerTotal = live ? accepted.reduce((s, p) => s + unit(p.kind, p.task), 0) : 0;
   const chargedTotal = accepted.reduce((s, p) => s + chargeOf(p.kind, p.task), 0);
 
@@ -212,13 +244,14 @@ export async function refreshCompetitorProfiles(db: Db, configId: string, deps: 
           dataSource: source,
           taskRef: task.ref!,
           fetchedOn: day(now),
+          byo,
           providerCostUsd: unit(kind, task).toFixed(6),
           chargedUsd: chargeOf(kind, task).toFixed(6),
           submittedAt: now,
         })),
       );
     }
-    if (live) {
+    if (billed) {
       // Settle the platform reservation to what DataForSEO actually accepted (spread evenly over the reserved rows).
       if (spendIds.length) {
         await tx.update(platformDfsSpend).set({ costUsd: (providerTotal / spendIds.length).toFixed(4) }).where(inArray(platformDfsSpend.id, spendIds));
@@ -248,7 +281,7 @@ export async function enqueueDueCompetitorRefreshes(db: Db, deps: RefreshDeps = 
   const candidates = await db
     .select({ id: gridConfigs.id, orgId: gridConfigs.orgId })
     .from(gridConfigs)
-    .where(and(eq(gridConfigs.kind, "tracker"), eq(gridConfigs.active, true), ne(gridConfigs.competitorRefresh, "manual"), orgIsActive(gridConfigs.orgId)))
+    .where(and(eq(gridConfigs.kind, "tracker"), eq(gridConfigs.active, true), ne(gridConfigs.competitorRefresh, "manual"), orgIsActive(gridConfigs.orgId), sql`not exists (select 1 from ${locations} where ${locations.id} = ${gridConfigs.locationId} and ${locations.status} <> 'active')`))
     .orderBy(gridConfigs.createdAt, gridConfigs.id);
   let submitted = 0;
   let skipped = 0;
@@ -260,7 +293,7 @@ export async function enqueueDueCompetitorRefreshes(db: Db, deps: RefreshDeps = 
       else if (r.outcome === "skipped_limit" || r.outcome === "failed") skipped++;
     } catch (e) {
       skipped++;
-      console.error(`[competitors] tracker ${c.id} refresh error: ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`[competitors] tracker ${c.id} refresh error: ${e instanceof Error ? sanitizeMessage(e.message) : sanitizeMessage(String(e))}`);
     }
   }
   return { checked: candidates.length, submitted, skipped };
@@ -289,7 +322,7 @@ export async function collectCompetitorProfiles(
       await db.update(competitorProfileTasks).set({ status: "failed", error: error.slice(0, 500), finishedAt: now }).where(eq(competitorProfileTasks.id, task.id));
       failed++;
     };
-    const transport = deps.transport ?? transportFor(task.dataSource, deps);
+    const transport = deps.transport ?? transportFor(task.dataSource, deps, task.byo ? ownKeyOrFail(db, task.orgId) : undefined);
     let res;
     try {
       res = await transport.get(task.kind, task.taskRef);

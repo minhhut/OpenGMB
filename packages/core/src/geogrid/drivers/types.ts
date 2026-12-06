@@ -6,6 +6,11 @@ export type GridTarget = {
   placeId: string | null;
   /** Keyword rank (K4): the business's website domain, matched against organic results. */
   domain?: string | null;
+  /**
+   * Site rank (SEO7): search from this DataForSEO location code (a city or a country) instead of a map coordinate.
+   * Also marks the keyword as customer-typed, so the driver escapes it for the provider.
+   */
+  searchLocationCode?: number | null;
 };
 
 /** A grid point handed to a driver; `pingbackUrl` is set only for drivers with completion "pingback". */
@@ -35,6 +40,15 @@ export type RankedResult = {
   kind?: "local_pack" | "organic";
   domain?: string | null;
   url?: string | null;
+  /** Organic only, set only when true: the link was a Google redirect (the domain comes from the breadcrumb, or is null). */
+  wrapped?: true;
+  /** Internal, organic only: the redirect link the parser could not unwrap. Read by the goto resolver and removed before anything is stored. */
+  wrappedUrl?: string;
+  /** Organic only, set only when true: the link was sent to the goto converter / the converter returned the real page. */
+  gotoAsked?: true;
+  gotoResolved?: true;
+  /** Organic only, set only when true: the provider restored this result from a poisoned page (checks contains "from_web"). */
+  fromWeb?: true;
 };
 
 /** What a driver's submit achieved: tasks that exist, points that could not be submitted, and what the provider charged. */

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray } from "drizzle-orm";
 import { PgBoss } from "pg-boss";
 import {
@@ -139,6 +139,9 @@ let org: Org;
 let other: Org;
 
 beforeAll(async () => {
+  // Live-source runs draw on the shared platform daily cap. This file does not test the cap, and in a parallel full run
+  // other files leave large fill rows for today, so lift it (the cap itself is tested in geogridLive.test.ts).
+  vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", "1000000000");
   setGeogridDriversForTests(drivers);
   await boss.start();
   await boss.createQueue(GRID_RUN_QUEUE);
@@ -147,6 +150,7 @@ beforeAll(async () => {
   other = await makeOrg();
 });
 afterAll(async () => {
+  vi.unstubAllEnvs();
   // Live-source runs count toward the platform's daily cap; a reused test database must not accumulate them.
   await db.delete(gridRuns).where(inArray(gridRuns.orgId, madeOrgs));
   setGeogridDriversForTests(null);
@@ -448,7 +452,7 @@ describe("run flow", () => {
       runs: { id: string; status: string }[];
     };
     expect(hist.runs.map((r) => r.status).sort()).toEqual(["done", "failed"]);
-  });
+  }, 30_000); // no real waits: 0.4 s alone, but hundreds of sequential database round trips; passed the 5 s default under full-suite load
 
   it("places relevance: collects immediately, free, labelled not Maps rank", async () => {
     const o = await makeOrg();
@@ -564,6 +568,21 @@ describe("schedules", () => {
 
     await enqueueDueGridRuns(db, { drivers, now, orgIds: [o.orgId] }); // same period: nothing new
     expect(await mine(daily)).toBe(1);
+
+    // FX6: a location removed from OpenGMB stops costing money: its due config is neither scanned nor marked scheduled.
+    const o3 = await makeOrg();
+    const removed = await createConfig(o3, { schedule: "daily" });
+    const kept = await createConfig(o3, { schedule: "daily", locationId: o3.locB });
+    await db.update(locations).set({ status: "inactive" }).where(eq(locations.id, o3.locA));
+    const r3 = await enqueueDueGridRuns(db, { drivers, now, orgIds: [o3.orgId] });
+    expect(r3).toMatchObject({ checked: 1, enqueued: 1 }); // the denominator: 2 due configs, 1 on an active location
+    expect(await mine(removed)).toBe(0);
+    expect(await mine(kept)).toBe(1);
+    expect((await db.select().from(gridConfigs).where(eq(gridConfigs.id, removed)))[0]!.lastScheduledAt).toBeNull();
+    // Activated again, it is scanned on the next pass.
+    await db.update(locations).set({ status: "active" }).where(eq(locations.id, o3.locA));
+    expect((await enqueueDueGridRuns(db, { drivers, now, orgIds: [o3.orgId] })).enqueued).toBe(1);
+    expect(await mine(removed)).toBe(1);
 
     // Over budget: skipped, audited, still marked scheduled.
     const o2 = await makeOrg();

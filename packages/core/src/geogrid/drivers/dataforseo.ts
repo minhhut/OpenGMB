@@ -8,6 +8,7 @@ import {
   type GridSpeed,
 } from "../../config/geogrid";
 import { roundUpUsd } from "../cost";
+import { encodeForProvider } from "../../seo/rank/keywords";
 import {
   fixtureDataForSeoTransport,
   type DataForSeoTransport,
@@ -15,6 +16,8 @@ import {
   type DfsTag,
   type DfsTaskGetResponse,
 } from "./fixtures";
+import { resolveWrappedResults } from "./goto-converter";
+import { isGoogleRedirect, itemDomain } from "./google-redirect";
 import { DfsAccountError, DfsNotReadyError } from "./errors";
 import type { GridDriver, RankedResult, SubmitResult } from "./types";
 
@@ -74,8 +77,9 @@ export function parseSerpTaskGet(res: DfsTaskGetResponse): RankedResult[] {
         cid: i.cid ?? null,
         rating: i.rating?.value ?? null,
         reviewCount: i.rating?.votes_count ?? null,
-        domain: i.domain ?? null,
-        url: i.url ?? null,
+        domain: itemDomain(i),
+        url: isGoogleRedirect(i.url) ? null : (i.url ?? null),
+        ...(isGoogleRedirect(i.url) ? { wrapped: true as const, wrappedUrl: i.url! } : {}),
       });
     } else if (i.type === "organic") {
       out.push({
@@ -86,8 +90,11 @@ export function parseSerpTaskGet(res: DfsTaskGetResponse): RankedResult[] {
         placeId: null,
         cid: null,
         rating: null,
-        domain: i.domain ?? null,
-        url: i.url ?? null,
+        domain: itemDomain(i),
+        // A redirect link is not the ranking page, and the breadcrumb names only the site: no url is better than a wrapped one.
+        url: isGoogleRedirect(i.url) ? null : (i.url ?? null),
+        ...(isGoogleRedirect(i.url) ? { wrapped: true as const, wrappedUrl: i.url! } : {}),
+        ...(i.checks?.includes("from_web") ? { fromWeb: true as const } : {}),
       });
     }
   }
@@ -111,6 +118,8 @@ export function createDataForSeoDriver(
   transport: DataForSeoTransport = fixtureDataForSeoTransport(),
   speed: GridSpeed = "standard",
   product: DfsProduct = "maps",
+  /** FX4: false never asks the goto converter (the sandbox host). Default: ask when the transport can. */
+  gotoConverter = true,
 ): GridDriver {
   const serp = product === "organic";
   const unit = serp ? GEOGRID_SPEEDS[speed].perTaskUsd * GEOGRID_SERP.pages : GEOGRID_SPEEDS[speed].perTaskUsd;
@@ -128,6 +137,9 @@ export function createDataForSeoDriver(
         points.reduce((s, p) => s + p.lng, 0) / points.length,
       ];
       const tag = JSON.stringify(boundedTag({ c: centre, n: target.name, p: target.placeId, d: target.domain ?? null }));
+      // SEO7: a site tracker searches from a location code (city or country), not a coordinate, and its keywords are
+      // customer-typed: the provider decodes "%##" and turns "+" into a space, so they are escaped. K4 sends what it always did.
+      const byCode = serp && target.searchLocationCode ? target.searchLocationCode : null;
       const size = DATAFORSEO_ENDPOINTS.maxTasksPerPost;
       for (let at = 0; at < points.length; at += size) {
         const chunk = points.slice(at, at + size);
@@ -143,14 +155,18 @@ export function createDataForSeoDriver(
         try {
           res = await transport.taskPost(
             chunk.map((p) => ({
-              keyword,
-              location_coordinate: serp
-                ? `${p.lat.toFixed(7)},${p.lng.toFixed(7)},${GEOGRID_SERP.coordinateRadius}`
-                : `${p.lat.toFixed(7)},${p.lng.toFixed(7)},${GEOGRID_DEFAULTS.mapsZoom}z`,
+              keyword: byCode ? encodeForProvider(keyword) : keyword,
+              ...(byCode
+                ? { location_code: byCode }
+                : {
+                    location_coordinate: serp
+                      ? `${p.lat.toFixed(7)},${p.lng.toFixed(7)},${GEOGRID_SERP.coordinateRadius}`
+                      : `${p.lat.toFixed(7)},${p.lng.toFixed(7)},${GEOGRID_DEFAULTS.mapsZoom}z`,
+                  }),
               language_code: "en",
               device: "mobile" as const,
               depth: serp ? GEOGRID_SERP.depth : GEOGRID_DEFAULTS.depth,
-              ...(serp ? {} : { search_this_area: GEOGRID_DEFAULTS.mapsSearchThisArea }),
+              ...(serp ? (GEOGRID_SERP.poisonedExtraPages > 0 ? { resolve_poisoned_results: true } : {}) : { search_this_area: GEOGRID_DEFAULTS.mapsSearchThisArea }),
               ...(p.pingbackUrl ? { pingback_url: p.pingbackUrl } : {}),
               // Only "fast" sends priority; Standard keeps DataForSEO's default (1).
               ...(speed === "fast" ? { priority: GEOGRID_SPEEDS.fast.priority } : {}),
@@ -182,7 +198,9 @@ export function createDataForSeoDriver(
     },
     async collect(task) {
       const res = await transport.taskGet(task.ref, product);
-      return serp ? parseSerpTaskGet(res) : parseDataForSeoTaskGet(res);
+      if (!serp) return parseDataForSeoTaskGet(res);
+      // Outside any database transaction (the caller collects first), on the account the task was bought with (the transport's).
+      return resolveWrappedResults(parseSerpTaskGet(res), gotoConverter ? transport.gotoConvert?.bind(transport) : undefined, "geogrid");
     },
   };
 }

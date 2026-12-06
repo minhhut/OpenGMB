@@ -13,6 +13,7 @@ import {
 import { isOrgBlocked, isUserBlocked } from "./account-state";
 import { writeAudit } from "./audit";
 import { CoreError } from "./errors";
+import { normalizeToolsets } from "./mcp-tool-meta";
 import { roleHasPermission } from "./permissions";
 import type { ActionAuditEntry } from "./registry";
 import { AuthError, requireAuthenticatedUser } from "./session";
@@ -40,6 +41,7 @@ function publicRow(r: TokenRow) {
     name: r.name,
     scopes: r.scopes,
     mode: r.mode,
+    toolsets: r.toolsets,
     oauthClientId: r.oauthClientId,
     redirectHost: r.redirectHost,
     createdAt: r.createdAt,
@@ -55,6 +57,7 @@ const toView = (r: TokenRow, ownerEmail: string) => ({
   ownerEmail,
   scopes: r.scopes as TokenScope[],
   mode: r.mode as TokenMode,
+  toolsets: r.toolsets,
   createdAt: r.createdAt.toISOString(),
   lastUsedAt: r.lastUsedAt?.toISOString() ?? null,
   revokedAt: r.revokedAt?.toISOString() ?? null,
@@ -93,7 +96,7 @@ export function assertNotApiTokenCaller(actor: Pick<Actor, "actorType">) {
   if (actor.actorType === "api_token") {
     throw new AccessError(
       "FORBIDDEN",
-      "API tokens cannot create API tokens; create one in the web app or with pnpm token:create",
+      "API tokens cannot create API tokens; create one in the web app or with pnpm token:create", { reason: "token_role_limited", resource: "api_token" },
     );
   }
 }
@@ -109,7 +112,7 @@ export function resolveNewTokenScopes(
 ): TokenScope[] {
   if (actor.role === "client_viewer") {
     if (requested?.includes("write")) {
-      throw new AccessError("FORBIDDEN", "client_viewer API tokens are read-only");
+      throw new AccessError("FORBIDDEN", "client_viewer API tokens are read-only", { reason: "token_role_limited", resource: "api_token" });
     }
     return ["read"];
   }
@@ -130,6 +133,7 @@ export async function createApiTokenFor(
   audit: AuditFn,
   requestedScopes?: readonly TokenScope[],
   mode: TokenMode = DEFAULT_TOKEN_MODE,
+  toolsets?: readonly string[] | null,
 ) {
   authorize(actor, "api_token:manage_own");
   assertNotApiTokenCaller(actor);
@@ -145,6 +149,7 @@ export async function createApiTokenFor(
       name,
       scopes,
       mode,
+      toolsets: normalizeToolsets(toolsets),
       tokenHash: hashApiToken(token),
     })
     .returning();
@@ -167,13 +172,13 @@ export async function revokeApiTokenFor(tx: Tx, actor: Actor, id: string, audit:
     .where(eq(apiTokens.id, id));
   // Another org's token looks exactly like a missing one.
   if (!found || found.token.orgId !== actor.orgId) {
-    throw new AccessError("NOT_FOUND", "API token not found");
+    throw new AccessError("NOT_FOUND", "API token not found", { reason: "not_found_in_workspace", resource: "api_token" });
   }
   if (
     found.token.userId !== actor.userId &&
     !roleHasPermission(actor.role, "api_token:manage_org")
   ) {
-    throw new AccessError("FORBIDDEN", "You can only revoke your own API tokens");
+    throw new AccessError("FORBIDDEN", "You can only revoke your own API tokens", { reason: "not_own_resource", resource: "api_token" });
   }
   if (found.token.oauthClientId) {
     throw new CoreError(
@@ -214,7 +219,7 @@ function cliAudit(tx: Tx, actor: Actor): AuditFn {
 /** `pnpm token:create`: same core function as the action, audited as surface 'cli'. */
 export async function createApiToken(
   db: Db,
-  input: { email: string; name?: string; readOnly?: boolean; mode?: TokenMode },
+  input: { email: string; name?: string; readOnly?: boolean; mode?: TokenMode; toolsets?: readonly string[] | null },
 ) {
   const [user] = await db.select().from(users).where(eq(users.email, input.email));
   if (!user) throw new CoreError("NOT_FOUND", `No user with email ${input.email}`);
@@ -230,6 +235,7 @@ export async function createApiToken(
       cliAudit(tx, actor),
       input.readOnly ? ["read"] : undefined,
       input.mode,
+      input.toolsets,
     ),
   );
   return { token, row: apiToken };
@@ -333,6 +339,7 @@ export async function actorFromTokenRow(db: Db, row: TokenRow, now: Date = new D
     ...actor,
     scopes: effectiveScopes(actor.role, row.scopes),
     tokenMode: row.mode as TokenMode,
+    toolsets: row.toolsets,
   };
 }
 

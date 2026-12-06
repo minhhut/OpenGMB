@@ -21,6 +21,7 @@ import { MockGoogleClient } from "./google/mock-client";
 import { ThrottledGoogleClient } from "./google/throttled-client";
 import { POST_EDIT_QUEUE } from "./posts/edit";
 import { POST_SEND_QUEUE, processPostSend } from "./posts/jobs";
+import { REPLY_PUBLISH_QUEUE } from "./reviews/reply-jobs";
 import type { GuardrailResult } from "./guardrails";
 import { ROLE_PERMISSIONS, roleHasPermission } from "./permissions";
 import { codeOf, makeKit, uniq, type Loc } from "./testkit";
@@ -136,7 +137,6 @@ async function pendingPostEdit(actor: Actor, approver: Actor, workspaceId: strin
   });
   await run(actor, "posts.submit", { id: post.id, acknowledgeWarnings: true });
   await run(approver, "posts.approve", { id: post.id });
-  await run(actor, "posts.schedule", { id: post.id });
   await processPostSend(db, { postId: post.id, occurrence: 0 }, { client: new ThrottledGoogleClient(mock, db) });
   const p = await run<{ outcome: string; edit: { id: string } | null }>(actor, "posts.proposeEdit", {
     id: post.id,
@@ -179,6 +179,8 @@ beforeAll(async () => {
   await boss.start();
   await boss.createQueue(POST_SEND_QUEUE);
   await boss.createQueue(POST_EDIT_QUEUE);
+  // reviewReplies.approve queues a publish job; the queue used to exist only because another file had created it first.
+  await boss.createQueue(REPLY_PUBLISH_QUEUE);
 });
 afterAll(async () => {
   await kit.deactivateAll();

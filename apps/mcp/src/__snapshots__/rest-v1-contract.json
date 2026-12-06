@@ -69,13 +69,27 @@
                     "human_in_the_loop",
                     "full_autonomy"
                   ]
+                },
+                "toolsets": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
                 "id",
                 "name",
                 "scopes",
-                "mode"
+                "mode",
+                "toolsets"
               ],
               "additionalProperties": false
             },
@@ -254,11 +268,18 @@
                   },
                   "isAnonymous": {
                     "type": "boolean"
+                  },
+                  "photoUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   }
                 },
                 "required": [
                   "displayName",
-                  "isAnonymous"
+                  "isAnonymous",
+                  "photoUrl"
                 ],
                 "additionalProperties": false
               },
@@ -735,6 +756,12 @@
               },
               "appUrl": {
                 "type": "string"
+              },
+              "reviewerPhotoUrl": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -749,7 +776,8 @@
               "reviewerName",
               "createTime",
               "updateTime",
-              "appUrl"
+              "appUrl",
+              "reviewerPhotoUrl"
             ],
             "additionalProperties": false
           }

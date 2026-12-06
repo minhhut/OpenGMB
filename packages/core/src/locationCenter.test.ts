@@ -7,7 +7,6 @@ import { makeKit, type Loc } from "./testkit";
 import { LOCATION_CENTER_QUEUE, addressHash, livePlacesCenter, processLocationCenter } from "./locations/center";
 import { enqueueLocationCenterBackfill } from "./locations/center-backfill";
 import { PgBoss } from "pg-boss";
-import { platformDayToDateUsd } from "./geogrid/cost";
 import { LOCATION_CENTER } from "./config/location-center";
 import { GEOGRID_PLATFORM_CAP } from "./config/geogrid";
 
@@ -18,12 +17,17 @@ const { db, sql } = createDb(url);
 const mock = new MockGoogleClient();
 const kit = makeKit(db, mock);
 const boss = new PgBoss(url);
+const LIFTED_CAP = "1000000000";
 beforeAll(async () => {
+  // DataForSEO lookups draw on the shared platform daily cap. In a parallel full run other files leave large fill rows for
+  // today, so lift it for this file; test (c) sets it back to the default to test the cap itself.
+  vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", LIFTED_CAP);
   setSharedMockGoogleClient(mock);
   await boss.start();
   await boss.createQueue(LOCATION_CENTER_QUEUE);
 });
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await boss.stop();
   setSharedMockGoogleClient(null);
   await kit.deactivateAll();
@@ -77,7 +81,6 @@ describe("resolveLocationCenter order", () => {
 
   it("(c) no Places answer: DataForSEO answers and the cost is recorded as platform spend", async () => {
     const { loc } = await setup();
-    const before = await platformDayToDateUsd(db, new Date());
     const r = await processLocationCenter(db, job(loc), fakes({ dfs: { lat: 23.18, lng: 72.63, costUsd: 0.0054 } }));
     expect(r).toEqual({ outcome: "resolved", source: "dataforseo" });
     expect(calls).toEqual(["places", "dfs"]);
@@ -87,8 +90,9 @@ describe("resolveLocationCenter order", () => {
     const spend = spends[0];
     expect(Number(spend!.costUsd)).toBe(LOCATION_CENTER.dataforseo.perProfileUsd);
     expect(spend!.kind).toBe("location_center");
-    // other suites share the test database and may spend too: the day total includes at least this lookup
-    expect(await platformDayToDateUsd(db, new Date())).toBeGreaterThanOrEqual(before + 0.0054 - 1e-9);
+    // This lookup's own spend row is what counts toward the platform day total. The global total is not compared before and after:
+    // other suites share the test database and add and delete spend rows (fills) at the same time.
+    expect(spend!.createdAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
   });
 
   it("(c) DataForSEO is not called when it is not live or the platform's daily cap is spent", async () => {
@@ -97,6 +101,7 @@ describe("resolveLocationCenter order", () => {
     expect(calls).not.toContain("dfs");
 
     const capped = await setup();
+    vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", String(GEOGRID_PLATFORM_CAP.dailyUsd));
     const [spent] = await db.insert(platformDfsSpend).values({ kind: "test", costUsd: String(GEOGRID_PLATFORM_CAP.dailyUsd) }).returning({ id: platformDfsSpend.id });
     const id = spent!.id;
     try {
@@ -105,6 +110,7 @@ describe("resolveLocationCenter order", () => {
       expect(calls).not.toContain("dfs");
       expect(r.outcome).toBe("unresolved");
     } finally {
+      vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", LIFTED_CAP);
       await db.delete(platformDfsSpend).where(eq(platformDfsSpend.id, id));
     }
   });

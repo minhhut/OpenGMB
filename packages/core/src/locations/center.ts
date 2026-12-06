@@ -3,14 +3,18 @@ import { gridConfigs, locations, platformDfsSpend, type Db, type Tx } from "@ope
 import { canonicalJson } from "../audit";
 import { dfsLocationCodeFor } from "../config/dfs-locations";
 import { LOCATION_CENTER } from "../config/location-center";
+import type { DfsCredentials } from "../geogrid/drivers/fixtures";
 import { PlatformCapExceededError, assertWithinPlatformCap } from "../geogrid/cost";
-import { dataForSeoBaseUrl, platformDataForSeoCredentials, rankSource } from "../geogrid/drivers/source";
+import { dataForSeoBaseUrl, orgDataForSeoCredentials, orgDfsMode, platformDataForSeoCredentials, rankSource } from "../geogrid/drivers/source";
 import type { GoogleClient } from "../google/client";
 import { getIntegrationFresh } from "../integrations";
 import { deferIfBlocked, enqueueJob } from "../jobs";
 import { NORMALISE } from "../profile/fields";
 import { clientFor } from "../reviews/reply-jobs";
 import { sha256, workerAudit } from "../reviews/reply-state";
+import { dfsBodyCode, dfsPayer, reportDfsFailure } from "../geogrid/drivers/failure";
+import { reportPlacesFailure } from "../places/failure";
+import { sanitizeMessage } from "../monitoring/sanitize";
 
 export const LOCATION_CENTER_QUEUE = "locations.center_resolve";
 export const LOCATION_CENTER_QUEUE_OPTIONS = { retryLimit: 2, retryDelay: 120, retryBackoff: true } as const;
@@ -32,7 +36,7 @@ export async function tryEnqueueLocationCenter(tx: Tx, job: LocationCenterJob): 
       await enqueueJob(sp, LOCATION_CENTER_QUEUE, job);
     });
   } catch (e) {
-    console.warn(`[locations.center] could not queue ${job.reason} lookup for ${job.locationId}: ${e instanceof Error ? e.message : "error"}`);
+    console.warn(`[locations.center] could not queue ${job.reason} lookup for ${job.locationId}: ${e instanceof Error ? sanitizeMessage(e.message) : "error"}`);
   }
 }
 
@@ -98,8 +102,12 @@ export function livePlacesCenter(opts: { key?: () => Promise<string | null | und
       const res = await doFetch(`${cfg.host}${cfg.detailsPath}${encodeURIComponent(placeId)}`, {
         headers: { "x-goog-api-key": k, "x-goog-fieldmask": cfg.detailsFieldMask },
         signal,
+      }).catch((e: unknown) => {
+        reportPlacesFailure("places_details", 0);
+        throw e;
       });
       const j = (await res.json().catch(() => null)) as { location?: { latitude?: number; longitude?: number } } | null;
+      if (!res.ok) reportPlacesFailure("places_details", res.status, j);
       const loc = j?.location;
       return res.ok && num(loc?.latitude) && num(loc?.longitude) ? { lat: loc.latitude, lng: loc.longitude } : null;
     }
@@ -109,19 +117,25 @@ export function livePlacesCenter(opts: { key?: () => Promise<string | null | und
       headers: { "content-type": "application/json", "x-goog-api-key": k, "x-goog-fieldmask": cfg.searchTextFieldMask },
       body: JSON.stringify({ textQuery: query, pageSize: 1 }),
       signal,
+    }).catch((e: unknown) => {
+      reportPlacesFailure("places_search", 0);
+      throw e;
     });
     const j = (await res.json().catch(() => null)) as { places?: { location?: { latitude?: number; longitude?: number } }[] } | null;
+    if (!res.ok) reportPlacesFailure("places_search", res.status, j);
     const loc = j?.places?.[0]?.location;
     return res.ok && num(loc?.latitude) && num(loc?.longitude) ? { lat: loc.latitude, lng: loc.longitude } : null;
   };
 }
 
-/** DataForSEO Business Data, Google My Business Info (Live), on our key. Never logs or throws the credentials. */
-export function liveDfsCenter(opts: { fetch?: typeof fetch } = {}): DfsLookup {
+/** DataForSEO Business Data, Google My Business Info (Live), on our key or the credentials given (an organization's own key). Never logs or throws the credentials. */
+export function liveDfsCenter(opts: { fetch?: typeof fetch; credentials?: () => Promise<DfsCredentials | null> } = {}): DfsLookup {
   const cfg = LOCATION_CENTER.dataforseo;
   const doFetch = opts.fetch ?? globalThis.fetch;
   return async (placeId, locationCode) => {
-    const creds = await platformDataForSeoCredentials();
+    const credentials = opts.credentials ?? platformDataForSeoCredentials;
+    const payer = dfsPayer(credentials);
+    const creds = await credentials();
     if (!creds) return null;
     const res = await doFetch(`${dataForSeoBaseUrl()}${cfg.path}`, {
       method: "POST",
@@ -131,10 +145,15 @@ export function liveDfsCenter(opts: { fetch?: typeof fetch } = {}): DfsLookup {
       },
       body: JSON.stringify([{ keyword: `${cfg.keywordPrefix}${placeId}`, location_code: locationCode, language_code: cfg.languageCode }]),
       signal: AbortSignal.timeout(LOCATION_CENTER.timeoutMs),
+    }).catch((e: unknown) => {
+      reportDfsFailure("location_center", payer, 0);
+      throw e;
     });
     const j = (await res.json().catch(() => null)) as {
-      tasks?: { cost?: number; result?: { items?: { latitude?: number; longitude?: number }[] }[] }[];
+      status_code?: number;
+      tasks?: { status_code?: number; cost?: number; result?: { items?: { latitude?: number; longitude?: number }[] }[] }[];
     } | null;
+    reportDfsFailure("location_center", payer, res.status, dfsBodyCode(j));
     if (!res.ok) return null;
     const task = j?.tasks?.[0];
     const item = task?.result?.[0]?.items?.[0];
@@ -182,8 +201,16 @@ export async function processLocationCenter(db: Db, job: LocationCenterJob, deps
     const hit = await (deps.places ?? livePlacesCenter())({ placeId, query }).catch(() => null);
     if (hit) found = { ...hit, source: "places" };
   }
-  if (!found && placeId && (deps.dfsEnabled ?? (() => rankSource() === "live"))()) {
-    found = await dfsStep(db, loc.id, placeId, deps.dfs ?? liveDfsCenter(), now, dfsLocationCodeFor(regionCodeOf(google?.storefrontAddress)));
+  if (!found && placeId) {
+    // A job the customer did not start (import, nightly address watch, backfill): the platform key pays when it is live, as before.
+    // Only when the server has no live key does the organization's own key (if it saved one) pay: no platform cap, no spend row.
+    const mode = await orgDfsMode(db, loc.orgId);
+    const byo = mode.byo && rankSource() !== "live";
+    const source = byo ? mode.source : rankSource();
+    if ((deps.dfsEnabled ?? (() => source === "live"))()) {
+      const lookup = deps.dfs ?? liveDfsCenter(byo ? { credentials: orgDataForSeoCredentials(db, loc.orgId) } : {});
+      found = await dfsStep(db, loc.id, placeId, lookup, now, dfsLocationCodeFor(regionCodeOf(google?.storefrontAddress)), byo);
+    }
   }
   if (!found) {
     const [tracker] = await db
@@ -192,7 +219,8 @@ export async function processLocationCenter(db: Db, job: LocationCenterJob, deps
       .where(and(eq(gridConfigs.orgId, loc.orgId), eq(gridConfigs.locationId, loc.id), eq(gridConfigs.kind, "tracker")))
       .orderBy(desc(gridConfigs.updatedAt), desc(gridConfigs.id))
       .limit(1);
-    if (tracker) found = { lat: tracker.lat, lng: tracker.lng, source: "tracker" };
+    // A tracker always has a centre (only site_rank rows do not, and this reads kind "tracker").
+    if (tracker && tracker.lat !== null && tracker.lng !== null) found = { lat: tracker.lat, lng: tracker.lng, source: "tracker" };
   }
 
   // Nothing found and Google unreadable: write nothing, so a later run can try again.
@@ -224,7 +252,11 @@ export async function processLocationCenter(db: Db, job: LocationCenterJob, deps
 }
 
 /** Reserve the price under the platform's daily cap, call DataForSEO, then settle the recorded cost. */
-async function dfsStep(db: Db, locationId: string, placeId: string, lookup: DfsLookup, now: Date, locationCode: number): Promise<(Coord & { source: "dataforseo" }) | null> {
+async function dfsStep(db: Db, locationId: string, placeId: string, lookup: DfsLookup, now: Date, locationCode: number, byo = false): Promise<(Coord & { source: "dataforseo" }) | null> {
+  if (byo) {
+    const hit = await lookup(placeId, locationCode).catch(() => null);
+    return hit ? { lat: hit.lat, lng: hit.lng, source: "dataforseo" } : null;
+  }
   const price = LOCATION_CENTER.dataforseo.perProfileUsd;
   let spendId: string;
   try {

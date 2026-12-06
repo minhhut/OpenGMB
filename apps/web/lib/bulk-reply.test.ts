@@ -27,7 +27,7 @@ describe("rows", () => {
     expect(bulkRow(item({ id: "a", createTime: "2026-10-17T22:00:00.000Z" }), ist).where).toBe("Rivermoor South · 18/10/2026");
   });
   it("anonymous reviewers and long text", () => {
-    const r = bulkRow(item({ id: "a", reviewer: { displayName: null, isAnonymous: true }, comment: "x".repeat(300) }), utc);
+    const r = bulkRow(item({ id: "a", reviewer: { displayName: null, isAnonymous: true, photoUrl: null }, comment: "x".repeat(300) }), utc);
     expect(r.reviewer).toBe("Anonymous");
     expect(r.text.length).toBeLessThanOrEqual(121);
     expect(r.text.endsWith("…")).toBe(true);
@@ -131,6 +131,9 @@ describe("AI draft results", () => {
     expect(aiOutcomeLine(ai({ warningRuleIds: ["U8.style"] }))).toBe("Drafted, waiting for approval. Check: Uses wording that reads as AI-written or stock");
     expect(aiOutcomeLine(ai({ replyStatus: "draft", warningRuleIds: ["U8.style"] }))).toBe("Saved as a draft, not sent for approval. A person must read these warnings first: Uses wording that reads as AI-written or stock");
     expect(aiOutcomeLine(ai({ outcome: "blocked", blockedRuleIds: ["U7.url", "R6.duplicate"] }))).toBe("Blocked by the guardrails: Contains a link, Same as a recent reply");
+    // FX5: an AI failure is shown on its own, without the guardrail prefix.
+    expect(aiOutcomeLine(ai({ outcome: "blocked", blockedRuleIds: ["AI.notes"] }))).toBe("The AI wrote notes instead of a clean text, so nothing was saved. Try again.");
+    expect(aiOutcomeLine(ai({ outcome: "blocked", blockedRuleIds: ["AI.declined"] }))).not.toContain("guardrails");
     expect(aiOutcomeLine(ai({ outcome: "refused", reason: "this client's monthly AI limit is reached" }))).toContain("monthly AI limit");
     expect(aiOutcomeLine(ai({ outcome: "skipped", reason: "It already has a reply." }))).toBe("Skipped: It already has a reply.");
     expect(aiOutcomeLine(ai({ outcome: "not_attempted", reason: "Stopped" }))).toBe("Not tried: Stopped");

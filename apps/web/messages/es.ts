@@ -1,6 +1,7 @@
 // MACHINE DRAFT (2026-10-20): Spanish written by an AI model, not reviewed by a native speaker.
 // Native sign-off needed before this is called finished. English (en.ts) is the source.
 import type { Messages } from "./en";
+import { aiBlockText } from "./ai-block-text";
 
 const es: Messages = {
   common: {
@@ -8,6 +9,11 @@ const es: Messages = {
     saving: "Guardando…",
     saved: "Guardado.",
     notLive: "No disponible",
+    aiBlock: aiBlockText.es,
+    whyThisDraft: {
+      title: "Por qué este borrador",
+      hint: "Estas notas son solo para usted. No se guardan ni se publican.",
+    },
     aiNotice: {
       title: "Antes del primer borrador de IA",
       body: "Para crear un borrador de texto con IA, OpenGMB envía el texto de la reseña, la puntuación y el nombre de pila del autor, o los datos del negocio y la idea que escriba, al servicio de IA de texto configurado por su administrador. Puede ser Anthropic o un servicio compatible con OpenAI. Las imágenes de publicaciones generadas con IA usan el servicio de imágenes de OpenAI. El tratamiento de los datos depende de esos proveedores; consulte sus condiciones antes de continuar. Revise cada borrador antes de aprobarlo.",
@@ -32,6 +38,29 @@ const es: Messages = {
     comfortable: "Cómoda",
     language: "Idioma",
     signOut: "Cerrar sesión",
+    feedback: {
+      label: "Informar de un problema o pedir una función",
+      title: "Informar de un problema o pedir una función",
+      kind: "¿Sobre qué es?",
+      problem: "Problema",
+      idea: "Idea",
+      question: "Pregunta",
+      text: "Cuéntanos más",
+      counter: "{count} de {max} caracteres",
+      screenshot: "Captura de pantalla (opcional)",
+      note: "Se adjuntan la página en la que estás y la versión de la app. No incluyas contraseñas ni datos de pacientes.",
+      send: "Enviar",
+      sending: "Enviando...",
+      thanks: "Gracias. Leemos todos los informes.",
+      thanksNoScreenshot: "Gracias. Leemos todos los informes. Tu captura no se guardó por un límite diario, pero tu texto sí.",
+      close: "Cerrar",
+      tooLarge: "Esa captura pesa más de 2 MB. Elige una más pequeña.",
+      wrongType: "Usa una imagen PNG, JPEG o WebP.",
+      tooShort: "Escribe al menos 3 caracteres.",
+      limited: "Ya has enviado varios informes. Inténtalo de nuevo más tarde.",
+      failed: "No pudimos enviarlo. Inténtalo de nuevo.",
+      githubLabel: "Informar de un problema o pedir una función en GitHub",
+    },
   },
   nav: {
     groups: {
@@ -53,6 +82,9 @@ const es: Messages = {
       Performance: "Rendimiento",
       "Rank tracking": "Seguimiento de posiciones",
       "Keyword research": "Investigación de palabras clave",
+      "Keyword lists": "Listas de palabras clave",
+      Sites: "Sitios",
+      "Service planner": "Planificador de servicios",
       Reports: "Informes",
       "AI agents": "Agentes de IA",
       Settings: "Ajustes",
@@ -136,6 +168,8 @@ const es: Messages = {
     expired: "Esta solicitud caducó. Empieza de nuevo desde tu app.",
     noAccount: "Tu inicio de sesión no tiene ninguna cuenta que esta app pueda usar.",
     failed: "No se pudo terminar. Empieza de nuevo desde tu app.",
+    toolsets: "Elige al menos un conjunto de herramientas.",
+    toolsetsLegend: "¿Qué herramientas debe ver {app}?",
   },
   search: {
     search: "Buscar",

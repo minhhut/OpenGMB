@@ -43,8 +43,8 @@ After you change `.env`, apply it with `docker compose up -d` (it recreates the 
 Your own API keys go in the same file. Each feature stays off until its key is set, and the rest of the app keeps working:
 
 - `ANTHROPIC_API_KEY` for AI drafts, review reply suggestions and report summaries. Alternatively, set `OPENAI_BASE_URL` to the base URL of an OpenAI Chat Completions-compatible API (the app appends `/chat/completions`); this takes precedence for text AI and requires `OPENAI_API_KEY`. `OPENAI_MODEL` optionally sets the model name (defaults to `gpt-4o-mini`). If `OPENAI_BASE_URL` is unset, text AI uses Anthropic as before.
-- `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` for rank tracking and keyword research (rank tracking can also use a key saved in the app, step 5).
-- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images (the same key is used for compatible text AI when `OPENAI_BASE_URL` is set). With `OPENAI_BASE_URL`, image generation posts to `/images/generations` relative to that base; the endpoint must implement the OpenAI Images API. `OPENAI_IMAGE_MODEL` optionally selects the image model supported by that endpoint.
+- `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` for rank tracking, keyword research and competitor profiles (rank tracking also accepts a key saved in the app, step 5).
+- `PIXABAY_API_KEY` for stock photos on posts, and `OPENAI_API_KEY` for AI-generated post images (also used for compatible text AI when `OPENAI_BASE_URL` is set). With `OPENAI_BASE_URL`, image generation posts to `/images/generations` relative to that base; the endpoint must implement the OpenAI Images API. `OPENAI_IMAGE_MODEL` optionally selects the image model supported by that endpoint.
 - `RESEND_API_KEY` and `EMAIL_FROM` for email (step 4).
 
 You pay each of these providers directly. OpenGMB adds no charge and has no credits. Text AI caps and estimates use the built-in Claude price table, and image estimates use the built-in GPT image rates; actual charges from a custom OpenAI-compatible endpoint may differ.
@@ -85,7 +85,7 @@ Rank tracking and keyword research use DataForSEO with your own account. Create 
 - **In the app:** sign in as the owner, open **Rank tracking**, then **Usage and cost**, and use **Your own DataForSEO key** (login, password, then **Verify**). Takes effect at once, no restart.
 - **In `.env`:** set `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` and restart the web, worker and MCP services.
 
-If both are set, geo-grid and quick-scan runs use the key saved in the app. The key saved in the app is used for those runs only: keyword research (the SEO page) and the competitor profile refresh do not use it, they need the `.env` key. Runs are billed to you at DataForSEO's price. Until a key is set, rank data is sample data and is labelled as such.
+A key saved in the app works for rank tracking, keyword research and competitor profiles, and `.env` also works. If both are set, the key saved in the app is used. Everything it runs is billed to you at DataForSEO's price. Until a key is set, rank data is sample data and is labelled as such.
 
 The rank tracking run detail draws its grid over a Google Maps JavaScript API map. Without a key it shows a placeholder and the rank table instead; nothing else changes.
 
@@ -167,6 +167,43 @@ Installed browsers can get an alert when a new review arrives or something waits
 3. Restart the stack. Open Settings, Notifications, and press "Turn on alerts on this device". On an iPhone, add OpenGMB to the Home Screen first (Share, Add to Home Screen) and open it from there.
 
 Keep the key pair. Changing it later silently stops every device that subscribed with the old one.
+
+## 9. Error tracking (optional)
+
+Server and browser errors can be sent to a Sentry-compatible error server such as a self-hosted GlitchTip. It is off
+unless you set a DSN: without one the SDK is never loaded and nothing leaves your server.
+
+| Variable | Where | Meaning |
+|---|---|---|
+| `SENTRY_DSN` | runtime, web, worker and mcp | the project DSN for that service (one project each, or one shared) |
+| `SENTRY_ENVIRONMENT` | runtime, optional | label shown on events, default `production` |
+| `NEXT_PUBLIC_SENTRY_DSN` | **build time**, web only | the DSN the browser reports to (it is baked into the browser bundle). In `deploy/selfhost/.env`, `docker compose up -d --build` passes it to the image build; rebuild after changing it |
+| `SENTRY_AUTH_TOKEN`, `SENTRY_ORG`, `SENTRY_PROJECT`, `SENTRY_URL` | **runtime**, web only, optional | upload source maps when the web container starts so browser stack traces show original files; `SENTRY_URL` is your error server's address. Not needed at build (see below) |
+| `SOURCE_COMMIT` | build time and runtime | the git commit, used as the release (7 to 40 hex characters, otherwise ignored) |
+| `SENTRY_TEST_EVENT` | runtime, temporary | any value: sends one test event at start. Remove it and restart afterwards |
+
+What is sent: the error type; for our typed errors a short code and, for refusals, a fixed reason (for example
+`AccessError: FORBIDDEN no_membership (permission=review:approve, resource=location)`, or `HTTP 401` for a failed AI
+provider call); for the engine's own errors (TypeError, ReferenceError, RangeError, SyntaxError, URIError) the message
+with quoted text, emails, links, paths, ids and long numbers removed, 200 characters at most (for example `Cannot read
+properties of undefined (reading 'name')`); the fixed text of a few errors we write ourselves (rate limits, start-up
+configuration); and the stack (file path, function, line; never the website's domain or a query string). Tags: `route`
+(the page's pattern such as `/reviews/[id]`, never the address), `action`, `service`, `surface`, `release`, and `org_id`
+and `user_id` as opaque ids (no email or name). What is never sent: other error messages, request bodies, cookies, headers,
+local variables, breadcrumbs, session data or traces. Every other error message is replaced with `<redacted>`. This is the
+same for every workspace.
+
+Source maps: when `NEXT_PUBLIC_SENTRY_DSN` is set at build, the image build adds a debug id to each browser script with
+[GlitchTip's CLI](https://glitchtip.com/documentation/cli) (`glitchtip-cli` v1.0.0, pinned by checksum in
+`deploy/selfhost/Dockerfile`; no token needed) and moves the `.map` files out of the public `.next/static` folder into
+`apps/web/.sourcemaps`, so the maps cannot be downloaded. When the web container starts through
+`deploy/selfhost/start.sh` (the one-image-per-app path: a platform that runs the image with no per-app command), it uploads that folder in the background if
+`SENTRY_AUTH_TOKEN`, `SENTRY_URL`, `SENTRY_ORG`, `SENTRY_PROJECT` and `SOURCE_COMMIT` are set at runtime, and logs one line:
+`[sentry] sourcemaps uploaded N files`, or the failure (never the token). An upload problem never stops the start.
+`docker compose` runs its own command and does not call `start.sh`, so it does not upload.
+
+What to look at: each service prints `[startup] <service>: sentry=on release=<commit> node=<version>` (or `sentry=off`)
+when it starts. Settings, System health shows a "Send a test error" button when the build has a DSN.
 
 ## Troubleshooting
 

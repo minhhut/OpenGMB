@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq, sql as dsql } from "drizzle-orm";
+import { GEOGRID_PLATFORM_CAP } from "./config/geogrid";
 import { PgBoss } from "pg-boss";
 import {
   auditLog,
@@ -10,6 +11,7 @@ import {
   gridPoints,
   gridRuns,
   gridTasks,
+  locations,
   orgGridSettings,
   platformDfsSpend,
 } from "@opengmb/db";
@@ -18,7 +20,7 @@ import { MockGoogleClient } from "./google/mock-client";
 import { createDriverRegistry } from "./geogrid/drivers";
 import { GRID_COLLECT_QUEUE, GRID_RUN_QUEUE, markReceivedAndCollect, processGridCollect, processGridRun, requestGridRuns } from "./geogrid/run";
 import { monthToDateUsd } from "./geogrid/cost";
-import { collectCompetitorProfiles, refreshCompetitorProfiles } from "./competitors/refresh";
+import { collectCompetitorProfiles, enqueueDueCompetitorRefreshes, refreshCompetitorProfiles } from "./competitors/refresh";
 import { getCompetitorCategories } from "./competitors/categories";
 import { fixtureProfileTransport, type ProfileTransport } from "./competitors/profiles";
 import { codeOf, makeKit } from "./testkit";
@@ -32,12 +34,16 @@ const mock = new MockGoogleClient();
 const kit = makeKit(db, mock);
 const boss = new PgBoss(url);
 beforeAll(async () => {
+  // Live refreshes draw on the shared platform daily cap. In a parallel full run other files leave large fill rows for today,
+  // so lift it for this file; the one test of the cap itself sets it back to the default.
+  vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", "1000000000");
   setSharedMockGoogleClient(mock);
   await boss.start();
   await boss.createQueue(GRID_RUN_QUEUE);
   await boss.createQueue(GRID_COLLECT_QUEUE);
 });
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await boss.stop();
   setSharedMockGoogleClient(null);
   await kit.deactivateAll();
@@ -99,6 +105,18 @@ describe("K2 part 2: profile refresh (fixture)", () => {
     const [cfg] = await db.select().from(gridConfigs).where(eq(gridConfigs.id, configId));
     expect(cfg!.competitorRefreshedAt).not.toBeNull();
     expect(await refreshCompetitorProfiles(db, configId, { source: "fixture" })).toEqual({ outcome: "not_due" });
+  });
+
+  it("FX6: a removed (inactive) location is neither refreshed nor swept by the daily job; active again, it is", async () => {
+    const { org, configId, locationId } = await tracker();
+    await db.update(locations).set({ status: "inactive" }).where(eq(locations.id, locationId));
+    expect(await refreshCompetitorProfiles(db, configId, { source: "fixture" })).toEqual({ outcome: "not_due" });
+    const swept = await enqueueDueCompetitorRefreshes(db, { source: "fixture", orgIds: [org.orgId] });
+    expect(swept.submitted).toBe(0);
+    expect(await tasksOf(org.orgId)).toHaveLength(0);
+    await db.update(locations).set({ status: "active" }).where(eq(locations.id, locationId));
+    expect((await enqueueDueCompetitorRefreshes(db, { source: "fixture", orgIds: [org.orgId] })).submitted).toBe(1);
+    expect((await tasksOf(org.orgId)).length).toBeGreaterThan(0);
   });
 
   it("does not fetch the same business twice in a day, even when the schedule is due again", async () => {
@@ -212,6 +230,7 @@ describe("K2 part 2: charging (live)", () => {
   });
 
   it("the platform daily cap stops the refresh before any call", async () => {
+    vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", String(GEOGRID_PLATFORM_CAP.dailyUsd));
     const t = await liveTracker();
     await db.insert(platformDfsSpend).values({ kind: "test_fill", costUsd: "5.0000" });
     try {
@@ -219,6 +238,7 @@ describe("K2 part 2: charging (live)", () => {
       expect(out).toEqual({ outcome: "skipped_limit" });
       expect(t.posts).toHaveLength(0);
     } finally {
+      vi.stubEnv("DFS_PLATFORM_DAILY_CAP_USD", "1000000000");
       await db.delete(platformDfsSpend).where(eq(platformDfsSpend.kind, "test_fill"));
     }
   });

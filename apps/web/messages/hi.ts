@@ -1,6 +1,7 @@
 // MACHINE DRAFT (2026-10-20): Hindi written by an AI model, not reviewed by a native speaker.
 // Native sign-off needed before this is called finished. English (en.ts) is the source.
 import type { Messages } from "./en";
+import { aiBlockText } from "./ai-block-text";
 
 const hi: Messages = {
   common: {
@@ -8,6 +9,11 @@ const hi: Messages = {
     saving: "सहेजा जा रहा है…",
     saved: "सहेजा गया।",
     notLive: "अभी उपलब्ध नहीं",
+    aiBlock: aiBlockText.hi,
+    whyThisDraft: {
+      title: "यह मसौदा ऐसा क्यों है",
+      hint: "ये नोट्स सिर्फ़ आपके लिए हैं। इन्हें सहेजा या प्रकाशित नहीं किया जाता।",
+    },
     aiNotice: {
       title: "पहले AI मसौदे से पहले",
       body: "AI टेक्स्ट मसौदा बनाने के लिए OpenGMB समीक्षा का पाठ, स्टार रेटिंग और समीक्षक का पहला नाम, या व्यवसाय का विवरण और आपका लिखा विचार, आपके व्यवस्थापक द्वारा कॉन्फ़िगर की गई टेक्स्ट AI सेवा को भेजता है। यह Anthropic या OpenAI-compatible सेवा हो सकती है। AI से बनाई गई पोस्ट छवियों के लिए OpenAI की इमेज सेवा का उपयोग होता है। डेटा का उपयोग इन प्रदाताओं की शर्तों पर निर्भर करता है; आगे बढ़ने से पहले उनकी समीक्षा करें। मंज़ूर करने से पहले हर मसौदा जाँचें।",
@@ -32,6 +38,29 @@ const hi: Messages = {
     comfortable: "आरामदायक",
     language: "भाषा",
     signOut: "साइन आउट",
+    feedback: {
+      label: "समस्या बताएँ या कोई सुविधा माँगें",
+      title: "समस्या बताएँ या कोई सुविधा माँगें",
+      kind: "यह किस बारे में है?",
+      problem: "समस्या",
+      idea: "सुझाव",
+      question: "सवाल",
+      text: "हमें और बताएँ",
+      counter: "{max} में से {count} अक्षर",
+      screenshot: "स्क्रीनशॉट (वैकल्पिक)",
+      note: "आप जिस पेज पर हैं और ऐप का संस्करण साथ में जुड़ जाते हैं। पासवर्ड या मरीज़ों की जानकारी न लिखें।",
+      send: "भेजें",
+      sending: "भेजा जा रहा है…",
+      thanks: "धन्यवाद। हम हर रिपोर्ट पढ़ते हैं।",
+      thanksNoScreenshot: "धन्यवाद। हम हर रिपोर्ट पढ़ते हैं। दैनिक सीमा के कारण आपका स्क्रीनशॉट सहेजा नहीं गया, पर आपका पाठ सहेजा गया।",
+      close: "बंद करें",
+      tooLarge: "यह स्क्रीनशॉट 2 MB से बड़ा है। कोई छोटा चुनें।",
+      wrongType: "PNG, JPEG या WebP तस्वीर इस्तेमाल करें।",
+      tooShort: "कम से कम 3 अक्षर लिखें।",
+      limited: "आप कई रिपोर्ट भेज चुके हैं। कृपया बाद में फिर कोशिश करें।",
+      failed: "यह भेजा नहीं जा सका। कृपया फिर कोशिश करें।",
+      githubLabel: "GitHub पर समस्या बताएँ या कोई सुविधा माँगें",
+    },
   },
   nav: {
     groups: {
@@ -53,6 +82,9 @@ const hi: Messages = {
       Performance: "प्रदर्शन",
       "Rank tracking": "रैंक ट्रैकिंग",
       "Keyword research": "कीवर्ड रिसर्च",
+      "Keyword lists": "कीवर्ड सूचियाँ",
+      Sites: "साइटें",
+      "Service planner": "सेवा प्लानर",
       Reports: "रिपोर्ट",
       "AI agents": "एआई एजेंट",
       Settings: "सेटिंग्स",
@@ -135,6 +167,8 @@ const hi: Messages = {
     expired: "यह अनुरोध समाप्त हो गया। अपने ऐप से फिर शुरू करें।",
     noAccount: "आपके साइन-इन में ऐसा कोई खाता नहीं है जिसे यह ऐप उपयोग कर सके।",
     failed: "पूरा नहीं हो सका। अपने ऐप से फिर शुरू करें।",
+    toolsets: "टूल का कम से कम एक सेट चुनें।",
+    toolsetsLegend: "{app} को कौन से टूल दिखें?",
   },
   search: {
     search: "खोजें",

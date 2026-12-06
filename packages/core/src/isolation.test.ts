@@ -135,6 +135,9 @@ type Pool = {
   gridConfigId: string;
   gridRunId: string;
   seoRunId: string;
+  seoListId: string;
+  seoSerpRunId: string;
+  seoSiteId: string;
   reportDefId: string;
   reportRunId: string;
   batchId: string;
@@ -218,9 +221,14 @@ async function seedTenant(opts: {
   });
   const hosted: Record<string, string> = {};
   for (const r of HOSTED_POOL_ROWS) hosted[r.key] = idOf(await seed(db, tbl(r.table), { ...c3, ...r.ctx(user.id) }, r.over));
-  const gridConfig = await seed(db, tbl("gridConfigs"), c3, { gridSize: 3 });
+  const gridConfig = await seed(db, tbl("gridConfigs"), c3, { gridSize: 3, centerLat: 29.4, centerLng: -98.5 });
   const gridRun = await seed(db, tbl("gridRuns"), { ...c3, config_id: idOf(gridConfig) });
   const seoRun = await seed(db, tbl("seoKeywordResearchRuns"), c3);
+  const seoList = await seed(db, tbl("seoKeywordLists"), c3);
+  await seed(db, tbl("seoSavedKeywords"), { ...c3, list_id: idOf(seoList) });
+  const seoSerpRun = await seed(db, tbl("seoRuns"), c3, { kind: "serp" });
+  const seoSite = await seed(db, tbl("seoSites"), c3, { domain: "isolation-seed.example", countryIso: "US" });
+  await seed(db, tbl("seoSiteCompetitors"), { ...c3, site_id: idOf(seoSite) }, { domain: "isolation-rival.example", source: "typed" });
   const reportDef = await seed(db, tbl("reportDefinitions"), c3);
   const reportRun = await seed(db, tbl("reportRuns"), { ...c3, definition_id: idOf(reportDef) });
   const share = await seed(db, tbl("reportShareLinks"), {
@@ -279,6 +287,9 @@ async function seedTenant(opts: {
     gridConfigId: idOf(gridConfig),
     gridRunId: idOf(gridRun),
     seoRunId: idOf(seoRun),
+    seoListId: idOf(seoList),
+    seoSerpRunId: idOf(seoSerpRun),
+    seoSiteId: idOf(seoSite),
     reportDefId: idOf(reportDef),
     reportRunId: idOf(reportRun),
     batchId,
@@ -367,7 +378,14 @@ function poolValue(action: string, field: string, p: Pool): unknown {
     case "opId":
       return p.opId;
     case "runId":
-      return action.startsWith("geogrid.") ? p.gridRunId : action.startsWith("seo.") ? p.seoRunId : p.reportRunId;
+      return action.startsWith("geogrid.") ? p.gridRunId : action.startsWith("seo.serp.") ? p.seoSerpRunId : action.startsWith("seo.") ? p.seoRunId : p.reportRunId;
+    case "fromRunId":
+      return p.seoRunId;
+    case "listId":
+    case "fromListId":
+      return p.seoListId;
+    case "siteId":
+      return p.seoSiteId;
     case "id": {
       const hit = ID_KIND.find(([prefix]) => action.startsWith(prefix));
       return hit ? p[hit[1]] : undefined;
@@ -446,6 +464,11 @@ function buildInput(action: (typeof actions)[number], p: Pool): Record<string, u
     return { ...input, runId: p.gridRunId, configId: undefined };
   // seo.keywords.get wants exactly one of runId or workspaceId.
   if (action.name === "seo.keywords.get") return { ...input, runId: p.seoRunId, workspaceId: undefined };
+  // seo.lists.get and seo.serp.get want exactly one of their two ids.
+  if (action.name === "seo.lists.get") return { ...input, listId: p.seoListId, workspaceId: undefined };
+  if (action.name === "seo.serp.get") return { ...input, runId: p.seoSerpRunId, workspaceId: undefined, quote: undefined };
+  // seo.sites.get wants exactly one of workspaceId or siteId.
+  if (action.name === "seo.sites.get") return { ...input, siteId: p.seoSiteId, workspaceId: undefined };
   return input;
 }
 
@@ -462,24 +485,33 @@ function columnsOf(t: PgTable): Record<string, PgColumn> {
 }
 
 async function snapshot(scope: Scope): Promise<Record<string, string>> {
-  const out: Record<string, string> = {};
-  for (const t of SCHEMA_TABLES) {
+  // One query per table, all in flight together (the pool queues them): the same rows and hashes as
+  // one table after another, in a tenth of the time. This ran before and after every write action.
+  const tables = SCHEMA_TABLES.flatMap((t) => {
     const cols = columnsOf(t);
     let where;
     if (scope.kind === "org") {
-      if (!cols.org_id) continue;
+      if (!cols.org_id) return [];
       where = eq(cols.org_id, scope.orgId);
     } else if (cols.workspace_id) {
       where = eq(cols.workspace_id, scope.workspaceId);
     } else if (cols.location_id) {
       where = inArray(cols.location_id, scope.locationIds);
-    } else continue;
-    const rows = await db.select().from(t).where(where);
-    out[getTableName(t)] = createHash("sha256")
-      .update(JSON.stringify(rows.map((r) => JSON.stringify(r)).sort()))
-      .digest("hex");
-  }
-  return out;
+    } else return [];
+    return [{ t, where }];
+  });
+  const hashes = await Promise.all(
+    tables.map(async ({ t, where }) => {
+      const rows = await db.select().from(t).where(where);
+      return [
+        getTableName(t),
+        createHash("sha256")
+          .update(JSON.stringify(rows.map((r) => JSON.stringify(r)).sort()))
+          .digest("hex"),
+      ] as const;
+    }),
+  );
+  return Object.fromEntries(hashes);
 }
 
 function changedTables(before: Record<string, string>, after: Record<string, string>): string[] {

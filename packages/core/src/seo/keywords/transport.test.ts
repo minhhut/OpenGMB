@@ -65,4 +65,34 @@ describe("keyword transport", () => {
     const some = liveKeywordTransport({ fetch: answer({ status_code: 20000, result: [{ items: [{ keyword: "a" }, { keyword: "b" }] }] }), credentials: creds });
     expect((await some.labs("ideas", { seed: "x", locationCode: 1, languageCode: "en", limit: 5 })).costUsd).toBeCloseTo(SEO_PRICES.labs.perTaskUsd + 2 * SEO_PRICES.labs.perRowUsd, 6);
   });
+  it("FX4: the Live results request asks the provider to repair altered pages and is priced at the pages it buys; the converter request has the documented shape", async () => {
+    const calls: { url: string; body: Record<string, unknown>[] }[] = [];
+    const fake: typeof fetch = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init!.body)) });
+      return new Response(JSON.stringify({ status_code: 20000, tasks: [{ status_code: 20000, result: String(url).includes("goto_url_converter") ? [{ goto: "g", url: "https://a.example/" }] : [{ keyword: "k", type: "organic", items: [] }] }] }));
+    };
+    const t = liveKeywordTransport({ fetch: fake, credentials: async () => ({ login: "l", password: "p" }) });
+    const r = await t.serpLive({ keyword: "plumber", locationCode: 2840, locationCoordinate: null, languageCode: "en", device: "mobile", depth: 10 });
+    expect(calls[0]!.body[0]).toMatchObject({ keyword: "plumber", depth: 10, resolve_poisoned_results: true });
+    expect(r.costUsd).toBeCloseTo(SEO_PRICES.serpLive.perPageUsd * 2, 8); // no reported cost: two pages
+    const g = await t.gotoConvert!(["g"]);
+    expect(calls[1]!.url).toContain("/v3/appendix/goto_url_converter");
+    expect(calls[1]!.body).toEqual([{ goto_urls: ["g"] }]);
+    expect(g).toEqual({ result: [{ goto: "g", url: "https://a.example/" }], costUsd: 0 });
+  });
+  it("SEO4: adsVolume posts location_code for a country and no location_name; location_name still works", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const fake: typeof fetch = async (_url, init) => {
+      calls.push((JSON.parse(String(init!.body)) as Record<string, unknown>[])[0]!);
+      return new Response(JSON.stringify({ status_code: 20000, tasks: [{ status_code: 20000, cost: 0.09, result: [] }] }));
+    };
+    const t = liveKeywordTransport({ fetch: fake, credentials: async () => ({ login: "l", password: "p" }) });
+    await t.adsVolume({ keywords: ["a"], locationCode: 2840, languageCode: "en" });
+    expect(calls[0]).toEqual({ keywords: ["a"], location_code: 2840, language_code: "en" });
+    await t.adsVolume({ keywords: ["a"], locationName: "Austin,Texas,United States", languageCode: "en" });
+    expect(calls[1]).toEqual({ keywords: ["a"], location_name: "Austin,Texas,United States", language_code: "en" });
+    const ads = await fixtureKeywordTransport().adsVolume({ keywords: ["a", "b"], locationCode: 2840, languageCode: "en" });
+    expect(ads.items.map((i) => i.keyword)).toEqual(["a", "b"]);
+    expect(ads.costUsd).toBe(0);
+  });
 });

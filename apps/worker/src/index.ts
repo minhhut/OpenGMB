@@ -1,5 +1,11 @@
 import { PgBoss } from "pg-boss";
 import {
+  AI_HEALTH,
+  runAiHealthJob,
+  ACCOUNT_BREAKS_CRON,
+  ACCOUNT_BREAKS_QUEUE,
+  ACCOUNT_BREAKS_QUEUE_OPTIONS,
+  runAccountBreakSweep,
   NOTIFICATION_REGISTER_CRON,
   NOTIFICATION_REGISTER_QUEUE,
   runNotificationRegistration,
@@ -23,12 +29,21 @@ import {
   SEO_KEYWORDS_QUEUE,
   SEO_KEYWORDS_SWEEP_QUEUE,
   SEO_KEYWORDS,
+  SEO_RUNS,
+  SEO_COMPETITOR_QUEUE,
+  SEO_RUNS_QUEUE,
+  SEO_RUNS_SWEEP_QUEUE,
+  runSeoJob,
+  sweepStaleSeoRuns,
   runKeywordResearch,
   sweepStaleKeywordRuns,
   enqueueDueAiVisibilityChecks,
   runAiVisibilityCheck,
   enqueueDueCompetitorRefreshes,
   LOCATION_IMPORT_QUEUE,
+  LOCATION_MOVED_EMAIL_QUEUE,
+  processLocationMovedEmail,
+  type LocationMove,
   LOCATION_CENTER_QUEUE,
   LOCATION_CENTER_QUEUE_OPTIONS,
   processLocationCenter,
@@ -55,6 +70,9 @@ import {
   PROFILE_WATCH_QUEUE_OPTIONS,
   REPLY_DELETE_QUEUE,
   REPLY_PUBLISH_QUEUE,
+  REPLY_STUCK_SWEEP_CRON,
+  REPLY_STUCK_SWEEP_QUEUE,
+  sweepStuckReplies,
   REPLY_QUEUE_OPTIONS,
   REVIEWS_CONFIG,
   REVIEW_SCHEDULE_QUEUE,
@@ -71,6 +89,8 @@ import {
   createLiveDriverRegistry,
   enqueueCustomerMediaScans,
   enqueueDueGridRuns,
+  enqueueDueSiteRankChecks,
+  SEO_RANK,
   enqueueNightlyProfileSnapshots,
   enqueueScheduledReviewSyncs,
   processGridCollect,
@@ -93,8 +113,12 @@ import {
   MONITORING,
   checkLimitAlerts,
   collectFailedJobs,
+  drainPendingReports,
   recordError,
+  sanitizeMessage,
   recordHeartbeat,
+  recordStatusSample,
+  pruneStatusSamples,
   recordJobRun,
   toErrorInfo,
   getIntegration,
@@ -119,8 +143,10 @@ import { registerReviewTopicJobs } from "./review-topics";
 import { registerWebhookJobs } from "./webhooks";
 import { registerPrivateJobs } from "./private-jobs";
 import { startServer } from "./http";
+import { flushSentry, initSentry } from "./sentry";
 
 reportStartupConfig("worker");
+await initSentry("worker");
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is not set");
@@ -140,6 +166,14 @@ await boss.createQueue(GOOGLE_NOTIFICATION_QUEUE);
 // the first import job can run on a fresh database.
 await createPerformanceQueues(boss);
 await boss.createQueue(LOCATION_IMPORT_QUEUE);
+// FX13b: the owners of the account a location moved away from are emailed by a job queued in the move's own transaction.
+await boss.createQueue(LOCATION_MOVED_EMAIL_QUEUE);
+await boss.work<LocationMove>(LOCATION_MOVED_EMAIL_QUEUE, async (jobs) => {
+  for (const job of jobs) {
+    const r = await processLocationMovedEmail(db, job.data);
+    console.log(`[worker] ${LOCATION_MOVED_EMAIL_QUEUE} job ${job.id} processed (${r.sent} sent)`);
+  }
+});
 // Coordinates for a new (or moved) location, its own job so the import never waits on it.
 await boss.createQueue(LOCATION_CENTER_QUEUE, LOCATION_CENTER_QUEUE_OPTIONS);
 await boss.updateQueue(LOCATION_CENTER_QUEUE, LOCATION_CENTER_QUEUE_OPTIONS);
@@ -368,6 +402,13 @@ await boss.work(POST_SWEEP_QUEUE, async () => {
   const r = await sweepDuePosts(db);
   if (r.claimed > 0) console.log(`[worker] ${POST_SWEEP_QUEUE}: claimed ${r.claimed}`);
 });
+// A queued reply whose publish job has vanished is failed after 6 hours so a person can retry it.
+await boss.createQueue(REPLY_STUCK_SWEEP_QUEUE);
+await boss.schedule(REPLY_STUCK_SWEEP_QUEUE, REPLY_STUCK_SWEEP_CRON, {}, { tz: "UTC" });
+await boss.work(REPLY_STUCK_SWEEP_QUEUE, async () => {
+  const n = await sweepStuckReplies(db);
+  if (n > 0) console.log(`[worker] ${REPLY_STUCK_SWEEP_QUEUE}: failed ${n} replies whose publish job was lost`);
+});
 // Scheduled photo uploads: the same minute-level sweep, for location_write_ops.
 await boss.createQueue(LOCATION_OP_SWEEP_QUEUE);
 await boss.schedule(LOCATION_OP_SWEEP_QUEUE, LOCATION_OP_SWEEP_CRON, {}, { tz: "UTC" });
@@ -398,6 +439,13 @@ await boss.work(HEARTBEAT_QUEUE, async (jobs) => {
 await boss.work<{ notificationId: string }>(GOOGLE_NOTIFICATION_QUEUE, (jobs) =>
   handleGoogleNotificationJobs(db, jobs),
 );
+// retryLimit 0: a retried run could re-send; the sweep handles its own errors and the next hourly run tries again.
+await boss.createQueue(ACCOUNT_BREAKS_QUEUE, ACCOUNT_BREAKS_QUEUE_OPTIONS);
+await boss.updateQueue(ACCOUNT_BREAKS_QUEUE, ACCOUNT_BREAKS_QUEUE_OPTIONS);
+await boss.schedule(ACCOUNT_BREAKS_QUEUE, ACCOUNT_BREAKS_CRON, {}, { tz: "UTC", ...ACCOUNT_BREAKS_QUEUE_OPTIONS });
+await boss.work(ACCOUNT_BREAKS_QUEUE, async () => {
+  await runAccountBreakSweep(db, { appUrl: process.env.BETTER_AUTH_URL ?? "" }); // logs its own counts line
+});
 await registerDigestSchedule(boss);
 await boss.work(DIGEST_QUEUE, async () => {
   const apiKey = getIntegration("RESEND_API_KEY");
@@ -416,7 +464,8 @@ await boss.work(DIGEST_QUEUE, async () => {
 });
 // Geo-grid: live DataForSEO / Places when the keys are set (Settings > Integrations or env), fixtures otherwise.
 const gridDrivers = createLiveDriverRegistry();
-for (const queue of [GRID_RUN_QUEUE, GRID_COLLECT_QUEUE]) {
+// SEO7: site rank checks have their own run queue, which only a worker that has this code creates, so an older worker never sees one.
+for (const queue of [GRID_RUN_QUEUE, GRID_COLLECT_QUEUE, SEO_RANK.queue]) {
   await boss.createQueue(queue, GRID_QUEUE_OPTIONS);
   await boss.updateQueue(queue, GRID_QUEUE_OPTIONS);
 }
@@ -427,6 +476,15 @@ await boss.work<{ runId: string }>(GRID_RUN_QUEUE, async (jobs) => {
       pingbackBaseUrl: process.env.WORKER_PUBLIC_URL,
     });
     console.log(`[worker] ${GRID_RUN_QUEUE} job ${job.id} processed (${outcome})`);
+  }
+});
+await boss.work<{ runId: string }>(SEO_RANK.queue, async (jobs) => {
+  for (const job of jobs) {
+    const outcome = await processGridRun(db, job.data.runId, {
+      drivers: gridDrivers,
+      pingbackBaseUrl: process.env.WORKER_PUBLIC_URL,
+    });
+    console.log(`[worker] ${SEO_RANK.queue} job ${job.id} processed (${outcome})`);
   }
 });
 await boss.work<{ taskId: string }, void, { includeMetadata: true }>(
@@ -447,6 +505,8 @@ await boss.schedule(GRID_SCHEDULE_QUEUE, GRID_SCHEDULE_CRON, {}, { tz: "UTC" });
 await boss.work(GRID_SCHEDULE_QUEUE, async () => {
   const r = await enqueueDueGridRuns(db, { drivers: gridDrivers });
   console.log(`[worker] ${GRID_SCHEDULE_QUEUE}: ${JSON.stringify(r)}`);
+  const sites = await enqueueDueSiteRankChecks(db, { drivers: gridDrivers });
+  console.log(`[worker] ${GRID_SCHEDULE_QUEUE} site ranks: ${JSON.stringify(sites)}`);
 });
 // Lost pingbacks: every 10 minutes, fetch results for tasks that never got one (and give up after 3 hours).
 // Keep the collect queue's localConcurrency at its default (1); anything up to 10 stays under DataForSEO's 30 simultaneous requests.
@@ -456,6 +516,14 @@ await boss.schedule(GRID_SWEEP_QUEUE, GRID_SWEEP_CRON, {}, { tz: "UTC" });
 await boss.work(GRID_SWEEP_QUEUE, async () => {
   const r = await recordJobRun(db, "geogrid_sweep", () => sweepStaleGridTasks(db));
   console.log(`[worker] ${GRID_SWEEP_QUEUE}: ${JSON.stringify(r)}`);
+});
+// OBS1: one tiny real AI call a day proves the Anthropic key works. No retry: a failure is recorded and alerted once, not hammered.
+const AI_HEALTH_QUEUE = "monitoring.ai_health";
+await boss.createQueue(AI_HEALTH_QUEUE, { retryLimit: 0 });
+await boss.schedule(AI_HEALTH_QUEUE, AI_HEALTH.cron, {}, { tz: "UTC" });
+await boss.work(AI_HEALTH_QUEUE, async () => {
+  const r = await recordJobRun(db, "ai_health", () => runAiHealthJob(db), (x) => x.outcome);
+  console.log(`[worker] ${AI_HEALTH_QUEUE}: ${r.outcome}`);
 });
 // Remote MCP: delete OAuth clients that never completed consent and are older than 30 days (open registration).
 await boss.createQueue(OAUTH_CLIENT_SWEEP.queue);
@@ -496,6 +564,28 @@ await boss.work(SEO_KEYWORDS_SWEEP_QUEUE, async () => {
   const r = await sweepStaleKeywordRuns(db);
   console.log(`[worker] ${SEO_KEYWORDS_SWEEP_QUEUE}: ${JSON.stringify(r)}`);
 });
+// SEO2: Google results and keyword list refreshes. Same lifecycle as keyword research above.
+await boss.createQueue(SEO_RUNS_QUEUE);
+await boss.work<{ runId: string }>(SEO_RUNS_QUEUE, async (jobs) => {
+  for (const job of jobs) {
+    const r = await runSeoJob(db, job.data.runId);
+    console.log(`[worker] ${SEO_RUNS_QUEUE}: ${job.data.runId} ${r.outcome}`);
+  }
+});
+// SEO6: competitor suggestions and keyword gaps. Created only here, so a web release that is ahead of this worker refuses to start them.
+await boss.createQueue(SEO_COMPETITOR_QUEUE);
+await boss.work<{ runId: string }>(SEO_COMPETITOR_QUEUE, async (jobs) => {
+  for (const job of jobs) {
+    const r = await runSeoJob(db, job.data.runId);
+    console.log(`[worker] ${SEO_COMPETITOR_QUEUE}: ${job.data.runId} ${r.outcome}`);
+  }
+});
+await boss.createQueue(SEO_RUNS_SWEEP_QUEUE);
+await boss.schedule(SEO_RUNS_SWEEP_QUEUE, SEO_RUNS.sweepCron, {}, { tz: "UTC" });
+await boss.work(SEO_RUNS_SWEEP_QUEUE, async () => {
+  const r = await sweepStaleSeoRuns(db);
+  console.log(`[worker] ${SEO_RUNS_SWEEP_QUEUE}: ${JSON.stringify(r)}`);
+});
 await boss.createQueue(COMPETITOR_COLLECT_QUEUE);
 await boss.schedule(COMPETITOR_COLLECT_QUEUE, COMPETITOR_COLLECT_CRON, {}, { tz: "UTC" });
 await boss.work(COMPETITOR_COLLECT_QUEUE, async () => {
@@ -533,10 +623,18 @@ await boss.send(HEARTBEAT_QUEUE, { at: new Date().toISOString() });
 const monitorTick = async () => {
   try {
     await recordHeartbeat(db);
+    // ST1: the public status history (a no-op in the community edition). The worker is running and the database answered (the write itself proves it).
+    await recordStatusSample(db, { worker: 0, database: 0 });
     await collectFailedJobs(db);
     await checkLimitAlerts(db);
   } catch (e) {
-    console.error("[worker] monitor tick failed", e instanceof Error ? e.message : e);
+    console.error("[worker] monitor tick failed", e instanceof Error ? sanitizeMessage(e.message) : e);
+  }
+  // Last and on its own: a failing clean-up must never skip the work above, and is retried next tick.
+  try {
+    await pruneStatusSamples(db);
+  } catch (e) {
+    console.error("[worker] status prune failed", e instanceof Error ? sanitizeMessage(e.message) : e);
   }
 };
 await monitorTick();
@@ -564,6 +662,9 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     void server
       .close()
       .then(() => boss.stop())
+      // reports still being recorded (enrichment, the error row) and the tracker's queue go out before the database closes
+      .then(() => drainPendingReports(2000))
+      .then(() => flushSentry(2000))
       .then(() => sql.end())
       .finally(() => process.exit(0));
   });

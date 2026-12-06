@@ -10,7 +10,7 @@
 import { privateSets } from "./client-private";
 
 // Rendered by the (app) layout: the sidebar, header, command palette, bell, scope switcher.
-const SHELL = ["assistant", "common", "liveStatus", "nav", "notifications", "scope", "search", "shell"];
+const SHELL = ["assistant", "common", "liveStatus", "nav", "notifications", "problems", "scope", "search", "shell"];
 const app = (...more: string[]) => [...SHELL, ...more];
 
 export const MESSAGE_SETS = {
@@ -22,13 +22,13 @@ export const MESSAGE_SETS = {
   resetFlow: ["auth", "authFlows"], // /forgot-password, /reset-password
   mfa: ["auth", "authFlows"], // /mfa/setup, /mfa/verify
   invite: ["authFlows"], // /invite
-  oauthConsent: ["oauthConsent"], // /oauth/consent
+  oauthConsent: ["oauthConsent", "toolsets"], // /oauth/consent
   reportShare: ["reports"], // /r/[token]
   // Agency app
   app: SHELL,
   home: app("home", "settingsStatus", "workspaces"),
   account: app("account", "auth", "authFlows", "twoFactor"),
-  agents: app("agents", "settingsTeam"),
+  agents: app("agents", "settingsTeam", "toolsets"),
   approvals: app("approvals", "reviews"),
   audit: app("audit"),
   geogrid: app("geogrid"), // StaffMessages adds the staff-only geogridCost on top of this set
@@ -45,12 +45,13 @@ export const MESSAGE_SETS = {
   posts: app("approvals", "posts", "reviews"),
   reports: app("reports"),
   reviews: app("agents", "reviews", "reviewTopics", "reviewsTools"),
-  seoKeywords: app("seoKeywords"), // SeoStaffMessages adds the staff-only seoKeywordsCost on top of this set
+  seoKeywords: app("seoKeywords", "geogrid", "performance"), // the "Add your DataForSEO key" link reads geogrid; SeoStaffMessages adds the staff-only seoKeywordsCost on top of this set
   settings: app("settings"),
   settingsStatus: app("settingsStatus"),
-  settingsTeam: app("settingsTeam"),
+  settingsTeam: app("settingsTeam", "toolsets"),
   settingsWebhooks: app("settingsWebhooks"),
   settingsWorkspace: app("aiVoice", "approvals", "settings"),
+  welcome: app("locations", "welcome"),
   workspaces: app("settings", "workspaces"),
 } satisfies Record<string, string[]>;
 

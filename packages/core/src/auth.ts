@@ -40,6 +40,7 @@ import {
 import { oauthAddresses } from "./oauth/addresses";
 import { OAUTH_DISABLED_PATHS, oauthBeforeHook, oauthPlugins } from "./oauth/provider";
 import { registerRateRule } from "./oauth/trusted-registration";
+import { sanitizeMessage } from "./monitoring/sanitize";
 
 // ---------------------------------------------------------------------------
 // Session timeout policy (single source of truth).
@@ -156,7 +157,7 @@ export function createAuth(db: Db, opts: AuthOptions = {}) {
       try {
         return await trustedCustomOrigins(db, opts.baseURL ?? process.env.BETTER_AUTH_URL);
       } catch (e) {
-        console.error("[auth] could not read custom hosts", e instanceof Error ? e.message : e);
+        console.error("[auth] could not read custom hosts", e instanceof Error ? sanitizeMessage(e.message) : e);
         return [];
       }
     },
@@ -210,7 +211,10 @@ export function createAuth(db: Db, opts: AuthOptions = {}) {
       // The person signs in themselves after confirming, so two-factor setup is never skipped.
       autoSignInAfterVerification: false,
       sendVerificationEmail: async ({ user, url }) => {
-        await sendVerificationLink(db, user, url);
+        // On sign-up Better-Auth awaits this inside its transaction: read through it, or an invited client's new membership is invisible.
+        // A savepoint, so a failed read here rolls back only this scope and the sign-up still commits (it used to lose only the email).
+        const tx = txStorage.getStore();
+        await (tx ? tx.transaction((sp) => sendVerificationLink(sp, user, url)) : sendVerificationLink(db, user, url));
       },
     },
     rateLimit: {

@@ -137,13 +137,17 @@ export function serpFixtureItems(p: { keyword: string; target: FixtureTarget & {
   for (let i = 0; i < 20; i++) {
     const hit = !absent && i === organicAt && p.target.domain !== null;
     const domain = hit ? p.target.domain! : `site${i}-${Math.floor(hash01(p.keyword, i) * 900 + 100)}.example`;
+    // Result 14 is wrapped in a Google redirect the way the Live endpoint and High priority return many links: the domain is
+    // "google.com" and only the breadcrumb names the site (FX3), so the offline path exercises the unwrap.
+    const wrapped = i === 13;
     items.push({
       type: "organic",
       rank_group: i + 1,
       rank_absolute: i + 4,
       title: hit ? p.target.name : `Result ${i + 1} for ${p.keyword}`,
-      domain,
-      url: `https://${domain}/${hit ? "services" : `page-${i}`}`,
+      domain: wrapped ? "google.com" : domain,
+      url: wrapped ? `https://www.google.com/goto?url=${encodeURIComponent(`https://${domain}/page-${i}`)}` : `https://${domain}/${hit ? "services" : `page-${i}`}`,
+      ...(wrapped ? { breadcrumb: `https://www.${domain} › page-${i}` } : {}),
     });
   }
   return items;
@@ -153,12 +157,15 @@ export function serpFixtureItems(p: { keyword: string; target: FixtureTarget & {
 
 export type DfsTaskPostItem = {
   keyword: string;
-  location_coordinate: string; // "lat,lng,zoomz"
+  location_coordinate?: string; // "lat,lng,zoomz"; absent when location_code is sent (SEO7)
+  location_code?: number;
   language_code: string;
   device: "desktop" | "mobile";
   depth: number;
   /** false = do not restrict results to the zoom viewport (DataForSEO defaults to true). */
   search_this_area?: boolean;
+  /** Organic rank tasks only: ask the provider to detect and repair poisoned result pages (costs one more SERP page). */
+  resolve_poisoned_results?: boolean;
   pingback_url?: string;
   /** 2 = high priority (extra charge). Omitted for the Standard queue (default 1). */
   priority?: number;
@@ -201,6 +208,8 @@ export type DfsSerpItem =
       title: string;
       domain: string | null;
       url: string | null;
+      /** Text such as "https://www.example.com › blog": the only place the real site of a Google redirect link is named. */
+      breadcrumb?: string | null;
       cid: string | null;
       rating: { rating_type: string; value: number; votes_count: number; rating_max: number } | null;
     }
@@ -211,6 +220,9 @@ export type DfsSerpItem =
       title: string;
       domain: string;
       url: string;
+      breadcrumb?: string | null;
+      /** Properties the provider detected; "from_web" marks a result restored from a poisoned page (resolve_poisoned_results). */
+      checks?: string[] | null;
     };
 
 /** Which DataForSEO endpoint pair a call uses: Google Maps (geo-grid) or Google Organic (keyword rank). */
@@ -247,6 +259,11 @@ export interface DataForSeoTransport {
   taskGet(id: string, product?: DfsProduct): Promise<DfsTaskGetResponse>;
   /** Live: GET /v3/appendix/user_data with Basic auth; 20000 = the credentials work. */
   checkCredentials?(): Promise<DfsCredentialCheck>;
+  /**
+   * FX4: the provider's free goto_url_converter. `result` is the answer's list of { goto, url } (validated by the caller), `costUsd` what the
+   * provider reported (should be 0). Left out by a transport that must never call it (sandbox, test stubs).
+   */
+  gotoConvert?(urls: string[]): Promise<{ result: unknown; costUsd?: number }>;
 }
 
 /**
@@ -288,8 +305,24 @@ const decodeId = (id: string): FixtureTaskId | null => {
 /** Request tag format used by the fixture to know the grid centre and target; harmless live. */
 export type DfsTag = { c: [number, number]; n: string; p: string | null; d?: string | null };
 
+/** Offline converter: the fixture's wrapped link carries its real page in the url parameter, which resolves with a tracking parameter on it. */
+export async function fixtureGotoConvert(urls: string[]): Promise<{ result: unknown; costUsd: number }> {
+  return {
+    result: urls.map((goto) => {
+      try {
+        const real = new URL(goto).searchParams.get("url");
+        return { goto, url: real && /^https?:\/\//.test(real) ? `${real}${real.includes("?") ? "&" : "?"}srsltid=AfmFixture` : null };
+      } catch {
+        return { goto, url: null };
+      }
+    }),
+    costUsd: 0,
+  };
+}
+
 export function fixtureDataForSeoTransport(): DataForSeoTransport {
   return {
+    gotoConvert: fixtureGotoConvert,
     async checkCredentials() {
       return { ok: true, message: "Ok. (fixture)", balanceUsd: 1 };
     },
@@ -316,7 +349,7 @@ export function fixtureDataForSeoTransport(): DataForSeoTransport {
           };
         }
         const tag = JSON.parse(it.tag ?? "null") as DfsTag;
-        const [lat, lng] = it.location_coordinate.split(",").map(Number) as [number, number];
+        const [lat, lng] = (it.location_coordinate ? it.location_coordinate.split(",").map(Number) : [0, 0]) as [number, number];
         return {
           id: encodeId({
             k: it.keyword,

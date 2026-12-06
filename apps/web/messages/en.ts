@@ -1,11 +1,18 @@
 // English is the source language. hi.ts and es.ts must have exactly these keys (messages.test.ts).
 // Review text, post text, Google data and emails are never translated: they are not in these files.
+import { aiBlockText } from "./ai-block-text";
+
 const en = {
   common: {
     or: "or",
     saving: "Saving…",
     saved: "Saved.",
     notLive: "Not live",
+    aiBlock: aiBlockText.en,
+    whyThisDraft: {
+      title: "Why this draft",
+      hint: "These notes are for you only. They are not saved or published.",
+    },
     aiNotice: {
       title: "Before the first AI draft",
       body: "To write an AI text draft, OpenGMB sends the review text, star rating and the reviewer's first name, or the business details and idea you provide, to the text AI service configured by your administrator. This may be Anthropic or an OpenAI-compatible service. AI-generated post images use OpenAI's image service. Data handling depends on those providers; review their terms before continuing. Check every draft before you approve it.",
@@ -30,6 +37,29 @@ const en = {
     comfortable: "Comfortable",
     language: "Language",
     signOut: "Sign out",
+    feedback: {
+      label: "Report a problem or ask for a feature",
+      title: "Report a problem or ask for a feature",
+      kind: "What is this about?",
+      problem: "Problem",
+      idea: "Idea",
+      question: "Question",
+      text: "Tell us more",
+      counter: "{count} of {max} characters",
+      screenshot: "Screenshot (optional)",
+      note: "The page you are on and the app version are attached. Do not include passwords or patient details.",
+      send: "Send",
+      sending: "Sending...",
+      thanks: "Thanks. We read every report.",
+      thanksNoScreenshot: "Thanks. We read every report. Your screenshot was not saved because of a daily limit, but your text was.",
+      close: "Close",
+      tooLarge: "That screenshot is larger than 2 MB. Choose a smaller one.",
+      wrongType: "Use a PNG, JPEG or WebP picture.",
+      tooShort: "Write at least 3 characters.",
+      limited: "You have sent several reports already. Please try again later.",
+      failed: "We could not send this. Please try again.",
+      githubLabel: "Report a problem or ask for a feature on GitHub",
+    },
   },
   nav: {
     groups: {
@@ -51,6 +81,9 @@ const en = {
       Performance: "Performance",
       "Rank tracking": "Rank tracking",
       "Keyword research": "Keyword research",
+      "Keyword lists": "Keyword lists",
+      Sites: "Sites",
+      "Service planner": "Service planner",
       Reports: "Reports",
       "AI agents": "AI agents",
       Settings: "Settings",
@@ -130,6 +163,8 @@ const en = {
     expired: "This request expired. Start again from your app.",
     noAccount: "Your sign-in has no account this app can use.",
     failed: "Could not finish. Start again from your app.",
+    toolsets: "Choose at least one set of tools.",
+    toolsetsLegend: "Which tools should {app} see?",
   },
   search: {
     search: "Search",
