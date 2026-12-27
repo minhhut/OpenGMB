@@ -61,6 +61,13 @@ describe("extractFinal", () => {
     expect(extractFinal(`<final>${CLEAN}</final> <final>${CLEAN}</final>`)).toHaveProperty("reject");
     expect(extractFinal(`<final>${CLEAN}`)).toHaveProperty("reject");
   });
+  it("accepts a draft that lost its opening tag, and still reads notes after it", () => {
+    const raw = `${CLEAN}\n</final>\n<notes>\n- Kept it general.\n</notes>`;
+    expect(extractFinal(raw)).toEqual({ text: CLEAN });
+    expect(extractNotes(raw)).toEqual(["Kept it general."]);
+    expect(extractFinal(`</final>${CLEAN}`)).toHaveProperty("reject");
+    expect(extractFinal(`${CLEAN}</final></final>`)).toHaveProperty("reject");
+  });
   it("rejects an empty tag", () => {
     expect(extractFinal("<final>  </final>")).toHaveProperty("reject");
   });

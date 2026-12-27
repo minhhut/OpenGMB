@@ -39,13 +39,21 @@ export function stopBlock(stopReason: string | null | undefined): AiBlock | null
 
 const TAG = /<final>([\s\S]*?)<\/final>/gi;
 
-/** The text to use from a raw model answer, or why it cannot be used. */
+/**
+ * The text to use from a raw model answer, or why it cannot be used. Some models drop the opening tag: one closing tag
+ * and no opening tag means the draft is everything before it (it still has to pass `reasoningLeak`).
+ */
 export function extractFinal(raw: string): { text: string } | { reject: string } {
   const found = [...raw.matchAll(TAG)];
   if (found.length > 1) return { reject: "several drafts" };
   if (found.length === 1) {
     const inner = found[0]![1]!.trim();
     return inner ? { text: inner } : { reject: "empty" };
+  }
+  const closers = [...raw.matchAll(/<\/final>/gi)];
+  if (closers.length === 1 && !/<final>/i.test(raw)) {
+    const before = raw.slice(0, closers[0]!.index).trim();
+    return before ? { text: before } : { reject: "empty" };
   }
   return { reject: /<\/?final>/i.test(raw) ? "unclosed tag" : "no tag" };
 }
