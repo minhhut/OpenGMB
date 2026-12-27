@@ -7,6 +7,7 @@ import {
   emitReviewCreated,
   googleNotificationContent,
   pushToUsers,
+  reviewDeepLink,
   GoogleApiError,
   parseReviewName,
   PROFILE_CHANGED_KIND,
@@ -46,7 +47,8 @@ const isPermanent = (e: unknown) =>
  * nothing changes (processed_at stays null). Then one short transaction upserts the review, sets
  * processed_at and creates the in-app notifications. The fetch is skipped (F10 behaviour only)
  * when the location has no Google connection, the notification names no review of this location,
- * or Google says the review no longer exists (404: retrying cannot help). An inactive location is
+ * or Google refuses with a 4xx (the review no longer exists, or the token refresh was refused:
+ * retrying cannot help). An inactive location is
  * marked processed and does nothing else. GOOGLE_UPDATE asks Google what consumers see
  * (`locations.getGoogleUpdated`); a new difference is stored as a google_suggested profile change with
  * a profile.changed alert in place of the generic notification, and anything else keeps F10 behaviour.
@@ -107,8 +109,12 @@ export async function processGoogleNotification(
       try {
         fetched = await client.getReview(pending.resourceName);
       } catch (e) {
-        if (!isNotFound(e)) throw e;
-        console.warn(`[worker] google-notification ${notificationId}: review no longer exists`);
+        // A 4xx (the review is gone, or the connection's token is revoked) cannot improve with a retry: keep F10 behaviour
+        // and leave the review to the scheduled sync. Throwing here retried and emailed the admin once per review (FX17).
+        if (!isPermanent(e)) throw e;
+        console.warn(
+          `[worker] google-notification ${notificationId}: ${isNotFound(e) ? "review no longer exists" : "getReview refused, kept the generic notification"}`,
+        );
       }
     }
   }
@@ -200,7 +206,7 @@ export async function processGoogleNotification(
         tx,
         row.orgId,
         created.map((r) => r.userId),
-        { kind, title, link: null },
+        { kind, title, link: null, pushLink: kind === generic.kind && review?.changes[0] ? reviewDeepLink(review.changes[0].reviewId, false) : null },
       );
     }
     await writeAudit(tx, {

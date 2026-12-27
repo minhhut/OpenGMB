@@ -363,6 +363,7 @@ export const postLanguages = [
 ] as const;
 
 export const timeZoneSources = ["default", "derived", "manual"] as const;
+export const locationTimeZoneSources = ["derived", "manual"] as const;
 export const dateFormats = ["YYYY-MM-DD", "DD/MM/YYYY", "MM/DD/YYYY"] as const;
 
 export const workspaces = pgTable(
@@ -443,8 +444,17 @@ export const locations = pgTable(
     /** Primary phone from Google; used by reply templates. */
     phone: text("phone"),
     addressSummary: text("address_summary"),
+    /**
+     * TZ1: IANA zone this location's post times are scheduled and shown in. Null = not known: the workspace's zone applies.
+     * Validated by core's isValidTimeZone.
+     */
+    timeZone: text("time_zone"),
+    /** derived: from the storefront address (kept in step with it by import and the nightly profile read); manual: set by an owner or admin, never replaced. Null while time_zone is null. */
+    timeZoneSource: text("time_zone_source", { enum: locationTimeZoneSources }),
     /** OM3: Google's primary category id at import, e.g. `categories/gcid:dentist`. Null for rows imported before it was kept. */
     primaryCategory: text("primary_category"),
+    /** OM6: the owner's extra instructions for AI reply drafts of this location. They add to the workspace voice; empty = none. */
+    aiReplyInstructions: text("ai_reply_instructions").notNull().default(""),
     status: text("status", { enum: locationStatus }).notNull().default("active"),
     importedAt: timestamp("imported_at", { withTimezone: true }),
     /** Stored coordinates (resolved once at onboarding; refreshed only when the storefront address changes). Null until resolved. */
@@ -923,6 +933,14 @@ export const reviews = pgTable(
     replyState: text("reply_state"),
     /** Why Google rejected the reply, e.g. "ACCOUNT_RESTRICTED_AND_EDIT_REJECTED". */
     replyPolicyViolation: text("reply_policy_violation"),
+    /** OM5: a person marked the review "no reply needed" (null = not marked). Reversible; sync never touches it. */
+    noReplyAt: timestamp("no_reply_at", { withTimezone: true }),
+    /** OM5: who marked it (user id), kept for the audit trail only. */
+    noReplyBy: text("no_reply_by"),
+    /** FX16: when Google was found to no longer have this review (reviews.get answered not found). The row is kept for history; queues and counts skip it. Cleared if a later sync lists the review again. */
+    goneAt: timestamp("gone_at", { withTimezone: true }),
+    /** FX16: when the sync last asked Google (reviews.get) whether this review still exists, so one suspect cannot use the per-sync cap again and again. */
+    goneCheckedAt: timestamp("gone_checked_at", { withTimezone: true }),
     firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).notNull().defaultNow(),
     syncedAt: timestamp("synced_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1266,11 +1284,12 @@ export const reviewReplyStatus = pgEnum("review_reply_status", [
   "deleted",
   "superseded",
   "conflict",
+  "review_gone",
 ]);
 
 /**
  * One row per reply REVISION of a review (revision 1, 2, ...). Terminal rows are `published`
- * (until replaced), `superseded`, `deleted` and `conflict` (Google changed after the draft); at most ONE row per review is open (draft,
+ * (until replaced), `superseded`, `deleted`, `conflict` (Google changed after the draft) and `review_gone` (FX16: the review itself is gone from Google); at most ONE row per review is open (draft,
  * pending_approval, approved, blocked, failed), enforced by a partial unique index. `body` is
  * reply text and may be derived from patient reviews: it is never copied into audit rows,
  * notifications or logs. `guardrail_result` is the latest GuardrailResult (rule ids, severities,
@@ -2160,6 +2179,9 @@ export const seoSites = pgTable(
     domain: text("domain").notNull(),
     countryIso: text("country_iso").notNull(),
     languageCode: text("language_code").notNull(),
+    /** SEO17: the site's IndexNow key (hosted by the customer as /<key>.txt); null until set up. */
+    indexnowKey: text("indexnow_key"),
+    indexnowSubmittedAt: timestamp("indexnow_submitted_at", { withTimezone: true }),
     createdBy: text("created_by"),
     createdAt: createdAt(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -2184,7 +2206,7 @@ export const seoSiteCompetitors = pgTable(
   (t) => [uniqueIndex("seo_site_competitors_site_domain_unique").on(t.siteId, t.domain), index("seo_site_competitors_org_idx").on(t.orgId)],
 );
 
-export const seoRunKinds = ["serp", "list_metrics", "domain", "competitor_suggest", "keyword_gap", "planner"] as const;
+export const seoRunKinds = ["serp", "list_metrics", "domain", "competitor_suggest", "keyword_gap", "planner", "business_search"] as const;
 /** SEO2: a paid SEO call (SERP view or list refresh). Same lifecycle and money columns as seo_keyword_research_runs. */
 export const seoRuns = pgTable(
   "seo_runs",

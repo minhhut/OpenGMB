@@ -3,6 +3,7 @@ import { memberships, organizations, type Db } from "@opengmb/db";
 import { BLOCKED_MESSAGES, isOrgBlocked } from "./account-state";
 import { CoreError, annotateError, type ErrorDetail } from "./errors";
 import { roleHasPermission, type Permission, type Role } from "./permissions";
+import type { AccountKind } from "./owner-mode";
 import type { AnyAction } from "./registry";
 
 export class AccessError extends CoreError {
@@ -64,6 +65,9 @@ const HUMAN_ONLY_ACTIONS: ReadonlySet<string> = new Set([
   "profile.changes.accept",
   "mcp.proposals.apply",
 ]);
+
+/** Actions no API token or connected app may run in any mode (not even as a proposal or dry run). */
+const TOKEN_REFUSED_ACTIONS: ReadonlySet<string> = new Set(["reviews.setNoReply"]);
 
 export type Actor = {
   userId: string;
@@ -202,6 +206,10 @@ export function authorizeAction(
       `This API token is read-only and cannot run ${action.name}; create a token with read and write scope`, { reason: "token_read_only" },
     );
   }
+  // A person's call (after the read-only scope check, so a read-only token still hears "read-only"), whatever the token's mode: refused before any proposal is stored, dry runs included.
+  if (actor.actorType === "api_token" && TOKEN_REFUSED_ACTIONS.has(action.name)) {
+    throw new AccessError("FORBIDDEN", `${action.name} is a person's decision in OpenGMB: an API token cannot do it`, { reason: "token_needs_person" });
+  }
   if (actor.role === "client_approver" && action.permission !== "review:approve") {
     throw new AccessError(
       "FORBIDDEN",
@@ -229,6 +237,8 @@ export function workspaceScope(actor: Actor): string[] | "all" {
 
 export type ActorContext = {
   organization: { id: string; name: string };
+  /** OM3/OM4: the sign-up answer stored on the organization (null for an account that never answered). Read here so no page needs onboarding.get for it. */
+  accountKind: AccountKind | null;
   role: Role;
   /** Which home the UI shows. Core decides; UI code never inspects roles. */
   home: "app" | "portal";
@@ -237,12 +247,13 @@ export type ActorContext = {
 /** What the UI shows about the current actor; keeps role lookup out of UI code. */
 export async function getActorContext(db: Db, actor: Actor): Promise<ActorContext> {
   const [org] = await db
-    .select({ id: organizations.id, name: organizations.name })
+    .select({ id: organizations.id, name: organizations.name, accountKind: organizations.accountKind })
     .from(organizations)
     .where(eq(organizations.id, actor.orgId));
   if (!org) throw new AccessError("NOT_FOUND", "Organization not found", { reason: "not_found_in_workspace", resource: "organization" });
   return {
-    organization: org,
+    organization: { id: org.id, name: org.name },
+    accountKind: org.accountKind ?? null,
     role: actor.role,
     home: actor.role === "client_approver" || actor.role === "client_viewer" ? "portal" : "app",
   };

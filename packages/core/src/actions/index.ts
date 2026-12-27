@@ -1,5 +1,5 @@
 import type { AnyAction } from "../registry";
-import { aiClientCapSet, aiDraftText, aiUsageGet, aiVoiceGet, aiVoiceUpdate } from "./ai";
+import { aiClientCapSet, aiDraftText, aiUsageGet, aiVoiceGet, aiVoiceGetLocation, aiVoiceRestrictions, aiVoiceSetLocation, aiVoiceUpdate } from "./ai";
 import { aiDraftReplies, aiDraftReply } from "./aiReplies";
 import { aiDraftBusinessDescription, aiDraftServiceDescription } from "./aiDescriptions";
 import { aiDraftPost, aiDraftPostVariants, aiPostIdeas } from "./aiPosts";
@@ -44,6 +44,7 @@ export {
   reviewsAssign,
   reviewsAssignees,
   reviewsAssignments,
+  reviewsSetNoReply,
 } from "./reviewAssign";
 export { reviewLinksGet, reviewLinksSave } from "./reviewLinks";
 export {
@@ -73,6 +74,7 @@ export {
   reviewRepliesCreateDraft,
   reviewRepliesDeletePublished,
   reviewRepliesList,
+  reviewRepliesListMany,
   reviewRepliesListQueue,
   reviewRepliesPublish,
   reviewRepliesReject,
@@ -123,6 +125,7 @@ export {
 } from "./healthcheck";
 export { locationsOverview } from "./locationOverview";
 export { locationsCenterClearManual, locationsCenterGet, locationsCenterSet } from "./locationCenter";
+export { locationsTimeZoneReset, locationsTimeZoneSet } from "./locationTimeZone";
 export { postImagesDelete, postImagesList, postImagesRename, postImagesRenderBranded } from "./postImages";
 export { postImagesAddStock, postImagesGenerate, postImagesSearchStock, postImagesSources } from "./postImageSources";
 export { postsBulkCreateDrafts, postsBulkPreview } from "./postsBulk";
@@ -179,10 +182,12 @@ export { aiVisibilityGet, aiVisibilityRunNow, aiVisibilityUpdate } from "./aiVis
 export { seoCitiesSearch, seoKeywordsEstimate, seoKeywordsGet, seoKeywordsResearch } from "./seoKeywords";
 export { seoListsGet, seoListsRefresh, seoListsRemove, seoListsSave } from "./seoLists";
 export { seoSerpCheck, seoSerpGet } from "./seoSerp";
+export { seoBusinessesGet, seoBusinessesSearch } from "./seoBusinesses";
 export { seoCompetitorsRun, seoCompetitorsUpdate } from "./seoCompetitors";
 export { seoPlannerGet, seoPlannerRun } from "./seoPlanner";
 export { seoSitesGet, seoSitesRefresh, seoSitesRemove, seoSitesSave } from "./seoSites";
-export { seoRankCheck, seoRankSave } from "./seoRank";
+export { seoRankChanges, seoRankCheck, seoRankSave } from "./seoRank";
+export { seoIndexnowSetup, seoIndexnowSubmit } from "./seoIndexnow";
 export { rankingsList, rankingsSetFavorite, rankingsTrack, rankingsUntrack } from "./rankings";
 export {
   geogridByoKeyDelete,
@@ -259,6 +264,7 @@ import {
   reviewsAssign,
   reviewsAssignees,
   reviewsAssignments,
+  reviewsSetNoReply,
 } from "./reviewAssign";
 import {
   reviewsExport,
@@ -274,6 +280,7 @@ import {
   reviewRepliesCreateDraft,
   reviewRepliesDeletePublished,
   reviewRepliesList,
+  reviewRepliesListMany,
   reviewRepliesListQueue,
   reviewRepliesPublish,
   reviewRepliesReject,
@@ -340,6 +347,7 @@ import {
 } from "./healthcheck";
 import { locationsOverview } from "./locationOverview";
 import { locationsCenterClearManual, locationsCenterGet, locationsCenterSet } from "./locationCenter";
+import { locationsTimeZoneReset, locationsTimeZoneSet } from "./locationTimeZone";
 import { postImagesDelete, postImagesList, postImagesRename, postImagesRenderBranded } from "./postImages";
 import { postImagesAddStock, postImagesGenerate, postImagesSearchStock, postImagesSources } from "./postImageSources";
 import {
@@ -400,10 +408,12 @@ import { aiVisibilityGet, aiVisibilityRunNow, aiVisibilityUpdate } from "./aiVis
 import { seoCitiesSearch, seoKeywordsEstimate, seoKeywordsGet, seoKeywordsResearch } from "./seoKeywords";
 import { seoListsGet, seoListsRefresh, seoListsRemove, seoListsSave } from "./seoLists";
 import { seoSerpCheck, seoSerpGet } from "./seoSerp";
+import { seoBusinessesGet, seoBusinessesSearch } from "./seoBusinesses";
 import { seoCompetitorsRun, seoCompetitorsUpdate } from "./seoCompetitors";
 import { seoPlannerGet, seoPlannerRun } from "./seoPlanner";
 import { seoSitesGet, seoSitesRefresh, seoSitesRemove, seoSitesSave } from "./seoSites";
-import { seoRankCheck, seoRankSave } from "./seoRank";
+import { seoRankChanges, seoRankCheck, seoRankSave } from "./seoRank";
+import { seoIndexnowSetup, seoIndexnowSubmit } from "./seoIndexnow";
 import {
   geogridCompetitors,
   geogridCompetitorChanges,
@@ -487,6 +497,7 @@ export const actions: readonly AnyAction[] = [
   reviewsAssign,
   reviewsAssignees,
   reviewsAssignments,
+  reviewsSetNoReply,
   reviewNotesAdd,
   reviewNotesList,
   reviewsAnalytics,
@@ -512,6 +523,7 @@ export const actions: readonly AnyAction[] = [
   citationsCheckAll,
   reviewRepliesCheck,
   reviewRepliesList,
+  reviewRepliesListMany,
   reviewRepliesListQueue,
   reviewRepliesCreateDraft,
   reviewRepliesUpdateDraft,
@@ -589,12 +601,17 @@ export const actions: readonly AnyAction[] = [
   seoListsRefresh,
   seoSerpGet,
   seoSerpCheck,
+  seoBusinessesGet,
+  seoBusinessesSearch,
   seoSitesGet,
   seoSitesSave,
   seoSitesRemove,
   seoSitesRefresh,
   seoRankSave,
   seoRankCheck,
+  seoRankChanges,
+  seoIndexnowSetup,
+  seoIndexnowSubmit,
   seoCompetitorsUpdate,
   seoCompetitorsRun,
   seoPlannerGet,
@@ -688,6 +705,8 @@ export const actions: readonly AnyAction[] = [
   locationsCenterGet,
   locationsCenterSet,
   locationsCenterClearManual,
+  locationsTimeZoneSet,
+  locationsTimeZoneReset,
   mcpProposalsList,
   mcpProposalsApply,
   mcpProposalsCancel,
@@ -703,6 +722,9 @@ export const actions: readonly AnyAction[] = [
   aiDraftPost,
   aiDraftPostVariants,
   aiVoiceGet,
+  aiVoiceGetLocation,
+  aiVoiceRestrictions,
+  aiVoiceSetLocation,
   aiVoiceUpdate,
   aiClientCapSet,
   aiUsageGet,
@@ -757,7 +779,7 @@ export { mcpProposalsApply, mcpProposalsCancel, mcpProposalsList } from "./mcpPr
 export { monitoringOverview } from "./monitoring";
 export { systemStatus } from "./system";
 export { searchEverything } from "./search";
-export { aiClientCapSet, aiDraftText, aiUsageGet, aiVoiceGet, aiVoiceUpdate } from "./ai";
+export { aiClientCapSet, aiDraftText, aiUsageGet, aiVoiceGet, aiVoiceGetLocation, aiVoiceRestrictions, aiVoiceSetLocation, aiVoiceUpdate } from "./ai";
 export { aiDraftReplies, aiDraftReply } from "./aiReplies";
 export { reviewsClassifyTopics, reviewsTopicTrends, reviewTopicsSetAuto, reviewTopicsStatus } from "./reviewTopics";
 export { aiDraftBusinessDescription, aiDraftServiceDescription } from "./aiDescriptions";

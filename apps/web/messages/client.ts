@@ -26,7 +26,7 @@ export const MESSAGE_SETS = {
   reportShare: ["reports"], // /r/[token]
   // Agency app
   app: SHELL,
-  home: app("home", "settingsStatus", "workspaces"),
+  home: app("home", "reviews", "settingsStatus", "workspaces"),
   account: app("account", "auth", "authFlows", "twoFactor"),
   agents: app("agents", "settingsTeam", "toolsets"),
   approvals: app("approvals", "reviews"),
@@ -36,7 +36,7 @@ export const MESSAGE_SETS = {
   locationsAlerts: app("approvals", "locationHub", "locations"),
   locationsBulkEdit: app("approvals", "locationHub", "locations", "posts", "profile", "reviews"),
   locationsHealth: app("locationHub", "locations"),
-  locationHub: app("approvals", "locationHub", "locations"), // /locations/[id]
+  locationHub: app("aiVoice", "approvals", "locationHub", "locations"), // /locations/[id]
   locationChanges: app("approvals", "locationHub", "posts", "reviews"),
   locationHealth: app("locationHub"),
   locationMedia: app("locationHub", "posts", "reviews"),
@@ -68,4 +68,23 @@ export function pickMessages<M extends Record<string, unknown>>(all: M, names: r
       return [k, all[k]];
     }),
   ) as Partial<M>;
+}
+
+/**
+ * `only` narrows a namespace of an already picked set to some of its top-level keys, for a route that uses a small part of a large
+ * namespace (Home uses reviews.reply and reviews.violations, not the whole Reviews page copy). A key `all` lacks throws, as above.
+ */
+export function narrowMessages<M extends Record<string, unknown>>(picked: M, only: Record<string, readonly string[]>): M {
+  const out: Record<string, unknown> = { ...picked };
+  for (const [ns, keys] of Object.entries(only)) {
+    const whole = out[ns] as Record<string, unknown> | undefined;
+    if (!whole) throw new Error(`messages: "${ns}" is not in the set, so it cannot be narrowed`);
+    out[ns] = Object.fromEntries(
+      keys.map((k) => {
+        if (!(k in whole)) throw new Error(`messages: unknown key "${ns}.${k}"`);
+        return [k, whole[k]];
+      }),
+    );
+  }
+  return out as M;
 }

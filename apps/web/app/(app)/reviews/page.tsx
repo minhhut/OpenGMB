@@ -27,7 +27,9 @@ import { BulkReplyView } from "../../../components/reviews/bulk-reply-view";
 import { ExportDialog } from "../../../components/reviews/export-dialog";
 import { RequestsView } from "../../../components/reviews/requests-view";
 import { ReviewsTabs } from "../../../components/reviews/reviews-tabs";
+import { FocusTarget } from "../../../components/focus-target";
 import { ReplyPanel, type ReplyData, type TemplateOption } from "../../../components/reply-panel";
+import { ReplyAnyway } from "../../../components/reply-anyway";
 import { ReviewStars } from "../../../components/review-stars";
 import { SyncNow } from "../../../components/reviews-sync";
 import { EmptyState, ErrorText, PageHeader, secondaryButtonClass } from "../../../components/ui";
@@ -83,6 +85,8 @@ type Search = {
   sort?: string;
   cursor?: string;
   review?: string;
+  /** OM8: "reply" (from an email or push link) puts the keyboard in the reply box of the selected review. */
+  focus?: string;
   /** Team-only filter: "me" (assigned to me) or "overdue". */
   assign?: string;
   /** A5: a review topic id, and a sentiment (that topic's, or the overall one without a topic). */
@@ -260,9 +264,12 @@ function ReplyState({
   data,
   googleReply,
   googleReplyState,
+  noReply = false,
   compact = false,
 }: {
   data: ReplyData | undefined;
+  /** OM5: a person marked the review "no reply needed" and nothing is on its way. */
+  noReply?: boolean;
   googleReply: boolean;
   /** Google's moderation of the existing reply: REJECTED replies are kept but hidden from customers. */
   googleReplyState: string | null;
@@ -271,6 +278,10 @@ function ReplyState({
 }) {
   const t = useTranslations("reviews");
   const open = data?.revisions.find((r) => OPEN_STATUSES.includes(r.status))?.status;
+  // The stage is the one truth: a marked review whose Google reply was REJECTED is still "no reply needed" (core says so as not_wanted).
+  if (noReply) {
+    return <StatusBadge status="skipped" label={t("replyState.noReplyNeeded")} />;
+  }
   if (open) return <StatusBadge status={open} label={t(`openState.${open}`)} />;
   if (googleReply && googleReplyState === "REJECTED") {
     return (
@@ -409,8 +420,11 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   const t = await getTranslations("reviews");
   const tt = await getTranslations("reviewTopics");
   const { userId } = await requireUser();
-  const { role } = await actorContextFor(userId);
+  const { role, accountKind } = await actorContextFor(userId);
   const canSync = roleHasPermission(role, "review:draft");
+  // OM4: an own-business account has no team: no assignment panel, no assignee filter, and the filters sit behind one button.
+  const owner = accountKind === "own_business";
+  const team = canSync && !owner;
   const sp = await searchParams;
   const view = parseView(sp.view, { canDraft: canSync });
   const qstatus = (QUEUE_STATUSES as readonly string[]).includes(sp.qstatus ?? "")
@@ -476,7 +490,10 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   const ratings = (Array.isArray(sp.rating) ? sp.rating : sp.rating ? [sp.rating] : [])
     .map(Number)
     .filter((n) => Number.isInteger(n) && n >= 1 && n <= 5);
-  const replied = sp.replied === "yes" ? true : sp.replied === "no" ? false : undefined;
+  // OM4: an own-business account has no "Replied" tab, so ?replied=yes is just All.
+  const replied = sp.replied === "yes" && !owner ? true : sp.replied === "no" ? false : undefined;
+  // OM5: ?replied=skipped lists the reviews a person marked "no reply needed".
+  const noReplyOnly = sp.replied === "skipped";
   const from = first(sp.from);
   const to = first(sp.to);
   const q = parseQuery(sp.q);
@@ -491,7 +508,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
     ).entries(),
   ];
 
-  const assign = canSync && (sp.assign === "me" || sp.assign === "overdue") ? sp.assign : undefined;
+  const assign = team && (sp.assign === "me" || sp.assign === "overdue") ? sp.assign : undefined;
   const result = view !== "inbox" ? null : await reviews_list({
     ...(assign === "me" ? { assignedToMe: true } : {}),
     ...(assign === "overdue" ? { overdue: true } : {}),
@@ -500,6 +517,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
     ...(group ? { groupId: group } : {}),
     ratings: ratings.length ? ratings : undefined,
     replied,
+    ...(noReplyOnly ? { noReplyNeeded: true } : {}),
     q,
     topic,
     sentiment,
@@ -542,7 +560,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   const assignmentById = new Map<string, Handler<typeof reviewsAssignments>["items"][number]>();
   let assignees: Handler<typeof reviewsAssignees>["assignees"] = [];
   let notes: Handler<typeof reviewNotesList>["notes"] = [];
-  if (view === "inbox" && canSync) {
+  if (view === "inbox" && team) {
     const ids = [...new Set([...rows.map((r) => r.id), ...(selected ? [selected.id] : [])])];
     const [asg, people, thread] = await Promise.all([
       ids.length ? reviews_assignments({ reviewIds: ids.slice(0, 100) }) : null,
@@ -553,6 +571,10 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
       for (const i of (asg.data as Handler<typeof reviewsAssignments>).items) assignmentById.set(i.reviewId, i);
     if (people?.ok) assignees = (people.data as Handler<typeof reviewsAssignees>).assignees;
     if (thread?.ok) notes = (thread.data as Handler<typeof reviewNotesList>).notes;
+  } else if (view === "inbox" && canSync && selected) {
+    // OM4: an own-business account keeps its notes on a review, without the assignment control.
+    const thread = await reviewNotes_list({ reviewId: selected.id });
+    if (thread.ok) notes = (thread.data as Handler<typeof reviewNotesList>).notes;
   }
 
   const workspaceByLocation = new Map(allLocations.map((l) => [l.id, l.workspaceId]));
@@ -570,8 +592,10 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   if (data?.nextCursor) nextParams.set("cursor", data.nextCursor);
 
   const filtersActive = Boolean(
-    loc || group || ratings.length || replied !== undefined || from || to || q || assign || topic || sentiment,
+    loc || group || ratings.length || replied !== undefined || noReplyOnly || from || to || q || assign || topic || sentiment,
   );
+  // OM4: the Needs reply / All tabs are not filters, so they never open the panel; a non-default sort does.
+  const ownerFiltersActive = Boolean(loc || group || ratings.length || from || to || q || topic || sentiment || (sort && sort !== "newest"));
   /** This page's URL with one query param replaced (or removed when empty), cursor dropped. */
   const withParam = (key: string, value: string | undefined) => {
     const p = new URLSearchParams();
@@ -617,6 +641,99 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
   const field = filterFieldClass;
   // A selected review shows even when the list failed to load.
   const showPane = selected !== null || (data !== null && rows.length > 0);
+  const filtersForm = (
+    <form method="get" aria-label={t("filters.form")} className="flex flex-wrap items-center gap-2">
+      {scope.urlWs && <input type="hidden" name="ws" value={scope.urlWs} />}
+      {(replied !== undefined || noReplyOnly) && <input type="hidden" name="replied" value={noReplyOnly ? "skipped" : replied ? "yes" : "no"} />}
+      {assign && <input type="hidden" name="assign" value={assign} />}
+      <input
+        type="search"
+        name="q"
+        aria-label={t("filters.searchLabel")}
+        placeholder={t("filters.searchPlaceholder")}
+        maxLength={100}
+        defaultValue={q ?? ""}
+        className={`${field} w-full sm:w-64`}
+      />
+      {scope.kind !== "location" && (
+        <select name="loc" aria-label={t("filters.location")} defaultValue={loc ?? ""} className={field}>
+          <option value="">{t("filters.allLocations")}</option>
+          {locationOptions.map((l) => (
+            <option key={l.id} value={l.id}>
+              {locationLabel(l)}
+            </option>
+          ))}
+        </select>
+      )}
+      {scope.kind !== "group" && scope.kind !== "location" && (
+        <select name="group" aria-label={t("filters.group")} defaultValue={group ?? ""} className={field}>
+          <option value="">{t("filters.allGroups")}</option>
+          {groupOptions.map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )}
+      <fieldset className="flex items-center gap-1">
+        <legend className="sr-only">{t("filters.rating")}</legend>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <label key={n} className="cursor-pointer">
+            <input
+              type="checkbox"
+              name="rating"
+              value={n}
+              defaultChecked={ratings.includes(n)}
+              className="peer sr-only"
+            />
+            <span className="inline-flex min-h-(--control-h) min-w-10 items-center justify-center rounded-control border border-input bg-card px-2 text-[13px] font-semibold peer-checked:border-foreground peer-checked:bg-foreground peer-checked:text-background peer-focus-visible:outline-2 peer-focus-visible:outline-ring">
+              {n}★
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <label className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+        {t("filters.from")}
+        <input type="date" name="from" defaultValue={from ?? ""} className={field} />
+      </label>
+      <label className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+        {t("filters.toInclusive")}
+        <input type="date" name="to" defaultValue={to ?? ""} className={field} />
+      </label>
+      <select name="topic" aria-label={tt("filters.topic")} defaultValue={topic ?? ""} className={field}>
+        <option value="">{tt("filters.allTopics")}</option>
+        {REVIEW_TOPIC_IDS.map((id) => (
+          <option key={id} value={id}>
+            {tt(`topic.${id}`)}
+          </option>
+        ))}
+      </select>
+      <select name="sentiment" aria-label={tt("filters.sentiment")} defaultValue={sentiment ?? ""} className={field}>
+        <option value="">{tt("filters.anySentiment")}</option>
+        {TOPIC_SENTIMENTS.map((s) => (
+          <option key={s} value={s}>
+            {tt(`sentiment.${s}`)}
+          </option>
+        ))}
+      </select>
+      <select name="sort" aria-label={t("filters.sortBy")} defaultValue={sort ?? "newest"} className={field}>
+        {SORT_OPTIONS.map((o) => (
+          <option key={o.value} value={o.value}>
+            {t(`sort.${o.value}`)}
+          </option>
+        ))}
+      </select>
+      <button type="submit" className={secondaryButtonClass}>
+        {t("filters.filter")}
+      </button>
+      {filtersActive && (
+        <Link href="/reviews" className="text-sm underline">
+          {t("filters.clear")}
+        </Link>
+      )}
+    </form>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
@@ -678,115 +795,41 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
 
       {view === "inbox" && (
         <>
-          <form method="get" aria-label={t("filters.form")} className="flex flex-wrap items-center gap-2">
-            {scope.urlWs && <input type="hidden" name="ws" value={scope.urlWs} />}
-            {replied !== undefined && <input type="hidden" name="replied" value={replied ? "yes" : "no"} />}
-            {assign && <input type="hidden" name="assign" value={assign} />}
-            <input
-              type="search"
-              name="q"
-              aria-label={t("filters.searchLabel")}
-              placeholder={t("filters.searchPlaceholder")}
-              maxLength={100}
-              defaultValue={q ?? ""}
-              className={`${field} w-full sm:w-64`}
-            />
-            {scope.kind !== "location" && (
-              <select name="loc" aria-label={t("filters.location")} defaultValue={loc ?? ""} className={field}>
-                <option value="">{t("filters.allLocations")}</option>
-                {locationOptions.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {locationLabel(l)}
-                  </option>
-                ))}
-              </select>
-            )}
-            {scope.kind !== "group" && scope.kind !== "location" && (
-              <select name="group" aria-label={t("filters.group")} defaultValue={group ?? ""} className={field}>
-                <option value="">{t("filters.allGroups")}</option>
-                {groupOptions.map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            )}
-            <fieldset className="flex items-center gap-1">
-              <legend className="sr-only">{t("filters.rating")}</legend>
-              {[1, 2, 3, 4, 5].map((n) => (
-                <label key={n} className="cursor-pointer">
-                  <input
-                    type="checkbox"
-                    name="rating"
-                    value={n}
-                    defaultChecked={ratings.includes(n)}
-                    className="peer sr-only"
-                  />
-                  <span className="inline-flex min-h-(--control-h) min-w-10 items-center justify-center rounded-control border border-input bg-card px-2 text-[13px] font-semibold peer-checked:border-foreground peer-checked:bg-foreground peer-checked:text-background peer-focus-visible:outline-2 peer-focus-visible:outline-ring">
-                    {n}★
-                  </span>
-                </label>
-              ))}
-            </fieldset>
-            <label className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
-              {t("filters.from")}
-              <input type="date" name="from" defaultValue={from ?? ""} className={field} />
-            </label>
-            <label className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
-              {t("filters.toInclusive")}
-              <input type="date" name="to" defaultValue={to ?? ""} className={field} />
-            </label>
-            <select name="topic" aria-label={tt("filters.topic")} defaultValue={topic ?? ""} className={field}>
-              <option value="">{tt("filters.allTopics")}</option>
-              {REVIEW_TOPIC_IDS.map((id) => (
-                <option key={id} value={id}>
-                  {tt(`topic.${id}`)}
-                </option>
-              ))}
-            </select>
-            <select name="sentiment" aria-label={tt("filters.sentiment")} defaultValue={sentiment ?? ""} className={field}>
-              <option value="">{tt("filters.anySentiment")}</option>
-              {TOPIC_SENTIMENTS.map((s) => (
-                <option key={s} value={s}>
-                  {tt(`sentiment.${s}`)}
-                </option>
-              ))}
-            </select>
-            <select name="sort" aria-label={t("filters.sortBy")} defaultValue={sort ?? "newest"} className={field}>
-              {SORT_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>
-                  {t(`sort.${o.value}`)}
-                </option>
-              ))}
-            </select>
-            <button type="submit" className={secondaryButtonClass}>
-              {t("filters.filter")}
-            </button>
-            {filtersActive && (
-              <Link href="/reviews" className="text-sm underline">
-                {t("filters.clear")}
-              </Link>
-            )}
-          </form>
+          {owner ? (
+            <details open={ownerFiltersActive} className="rounded-control border border-border bg-card px-3 py-2">
+              <summary className="min-h-(--control-h) cursor-pointer text-sm font-semibold leading-(--control-h)">{t("filters.form")}</summary>
+              <div className="pt-2">{filtersForm}</div>
+            </details>
+          ) : (
+            filtersForm
+          )}
 
           <PillLinks
             label={t("filters.replyNav")}
-            items={[
-              {
-                href: withParam("replied", undefined),
-                label: t("filters.all"),
-                current: replied === undefined,
-              },
-              {
-                href: withParam("replied", "no"),
-                label: t("replyState.needsReply"),
-                current: replied === false,
-              },
-              { href: withParam("replied", "yes"), label: t("replyState.replied"), current: replied === true },
-            ]}
+            items={
+              owner
+                ? [
+                    { href: withParam("replied", "no"), label: t("replyState.needsReply"), current: replied === false },
+                    { href: withParam("replied", undefined), label: t("filters.all"), current: replied !== false },
+                  ]
+                : [
+                    {
+                      href: withParam("replied", undefined),
+                      label: t("filters.all"),
+                      current: replied === undefined,
+                    },
+                    {
+                      href: withParam("replied", "no"),
+                      label: t("replyState.needsReply"),
+                      current: replied === false,
+                    },
+                    { href: withParam("replied", "yes"), label: t("replyState.replied"), current: replied === true },
+                    { href: withParam("replied", "skipped"), label: t("replyState.noReplyNeeded"), current: noReplyOnly },
+                  ]
+            }
           />
 
-          {canSync && (
+          {team && (
             <PillLinks
               label={t("assigned.navLabel")}
               items={[
@@ -859,11 +902,12 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
                       selected={r.id === selected?.id}
                       href={withReview(r.id)}
                       assigned={
-                        canSync ? <AssignedLine item={assignmentById.get(r.id)} userId={userId} /> : null
+                        team ? <AssignedLine item={assignmentById.get(r.id)} userId={userId} /> : null
                       }
                       badge={
                         <ReplyState
                           compact
+                          noReply={r.replyStage === "not_wanted" && r.noReplyAt !== null}
                           data={replyData.get(r.id)}
                           googleReply={r.reply !== null}
                           googleReplyState={r.reply?.state ?? null}
@@ -903,15 +947,28 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
                       comment={selected.comment}
                       badge={
                         <ReplyState
+                          noReply={selected.replyStage === "not_wanted" && selected.noReplyAt !== null}
                           data={replyData.get(selected.id)}
                           googleReply={selected.reply !== null}
                           googleReplyState={selected.reply?.state ?? null}
                         />
                       }
                     />
+                    {selected.replyStage === "not_wanted" && selected.noReplyAt !== null && replyData.get(selected.id)?.review.canDraft ? (
+                      <ReplyAnyway
+                        key={`anyway-${selected.id}`}
+                        reviewId={selected.id}
+                        note={
+                          canSync && selected.noReplyByName
+                            ? t("reply.markedBy", { name: selected.noReplyByName, date: tf.date(selected.noReplyAt, workspaceByLocation.get(selected.location.id)) })
+                            : t("reply.markedNoReply")
+                        }
+                      />
+                    ) : null}
                     {canSync && (
                       <AssignPanel
                         key={`assign-${selected.id}`}
+                        notesOnly={owner}
                         reviewId={selected.id}
                         zone={tf.zone(workspaceByLocation.get(selected.location.id))}
                         assignees={assignees.map((a) => ({ userId: a.userId, name: a.name }))}
@@ -926,6 +983,7 @@ export default async function ReviewsPage({ searchParams }: { searchParams: Prom
                         )}
                       />
                     )}
+                    {first(sp.focus) === "reply" && <FocusTarget selector="[data-reply-panel] textarea:not([disabled]):not([readonly])" fallback="[data-reply-panel]" />}
                     <ReplyPanel
                       key={selected.id}
                       reviewId={selected.id}

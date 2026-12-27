@@ -40,12 +40,17 @@ export const TITLE_OVERRIDES: Readonly<Record<string, string>> = {
   "seo.lists.refresh": "SEO keyword lists: refresh numbers",
   "seo.serp.check": "SEO Google results: check",
   "seo.serp.get": "SEO Google results: get",
+  "seo.businesses.get": "SEO business finder: get",
+  "seo.businesses.search": "SEO business finder: search",
   "seo.sites.get": "SEO sites: get",
   "seo.sites.save": "SEO sites: save",
+  "seo.indexnow.setup": "IndexNow: get key and file to host",
+  "seo.indexnow.submit": "IndexNow: submit changed pages",
   "seo.sites.remove": "SEO sites: remove",
   "seo.sites.refresh": "SEO sites: check domain (traffic, keywords, pages)",
   "seo.rank.save": "SEO rank tracker: save",
   "seo.rank.check": "SEO rank tracker: check now",
+  "seo.rank.changes": "SEO rank tracker: keywords that moved",
   "seo.competitors.update": "SEO competitor websites: add or remove",
   "seo.competitors.run": "SEO competitor websites: suggest or check keyword gap",
   "seo.planner.get": "SEO service planner: get",
@@ -85,7 +90,7 @@ export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   "locationGroups.delete", "reviewRequests.cancel", "citations.deleteCustom", "replyTemplates.delete", "postImages.delete",
   "postTemplates.delete", "posts.cancel", "posts.cancelEdit", "geogrid.configs.delete", "geogrid.byoKey.delete", "rankings.untrack",
   "reports.definitions.delete", "reports.share.revoke", "profile.cancel", "members.remove", "members.resetTwoFactor",
-  "branding.removeLogo", "profile.changes.revert", "locations.center.clearManual", "mcp.proposals.cancel",
+  "branding.removeLogo", "profile.changes.revert", "locations.center.clearManual", "locations.timeZone.reset", "mcp.proposals.cancel",
   // Runs whatever write was proposed
   "mcp.proposals.apply",
   // Looks like a draft but reaches outside (reviewed 2026-11-12): reviewReplies.submit can auto-approve and auto-publish to Google
@@ -103,6 +108,8 @@ export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   "seo.keywords.research",
   // SEO2: a list refresh and a Google results check spend DataForSEO credit; removing keywords or a list deletes data
   "seo.lists.refresh", "seo.serp.check", "seo.lists.remove",
+  // SEO18: a business search spends DataForSEO credit
+  "seo.businesses.search",
   // SEO5: a site check spends DataForSEO credit; removing a site deletes it
   "seo.sites.refresh", "seo.sites.remove",
   // SEO7: saving a rank tracker starts a recurring charge (and can remove the tracker); a check now spends DataForSEO credit
@@ -111,6 +118,8 @@ export const DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   "seo.competitors.update", "seo.competitors.run",
   // SEO4: a planner run spends DataForSEO credit
   "seo.planner.run",
+  // SEO17: sends page web addresses to an outside search service
+  "seo.indexnow.submit",
 ]);
 
 /** Additive or reversible inside OpenGMB: drafts, notes, settings, templates, groups, tracking, rejects that send work back. */
@@ -119,7 +128,7 @@ export const NON_DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   "workspaces.create", "workspaces.rename", "workspaces.setPostLanguage", "workspaces.setSenderIdentity", "workspaces.setHipaa",
   "workspaces.setTimeSettings", "apiTokens.create", "connectedApps.update", 
   "googleConnections.connectSample", "notifications.markRead", "locationGroups.create", "locationGroups.rename",
-  "locationGroups.setMembers", "reviews.sync", "reviews.assign", "reviewNotes.add", "reviewLinks.save", "reviewRequests.create",
+  "locationGroups.setMembers", "reviews.sync", "reviews.assign", "reviews.setNoReply", "reviewNotes.add", "reviewLinks.save", "reviewRequests.create",
   "reviewRequests.update", "citations.save",
   "citations.addCustom", "citations.check", "citations.checkAll", "reviewReplies.createDraft", "reviewReplies.updateDraft",
   "reviewReplies.reject", "replyTemplates.create", "replyTemplates.update", "postImages.rename",
@@ -129,11 +138,13 @@ export const NON_DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
   "geogrid.byoKey.verify", "rankings.setFavorite", "performance.backfill", "profile.propose", "profile.reject",
   "onboarding.update", "aiSwitch.update", "aiNotice.acknowledge", "branding.update", "profile.changes.accept",
   "profile.changes.dismiss", "suspension.cases.create", "suspension.cases.update", "locations.healthcheckSkip",
-  "locations.center.set", "aiVoice.update", "aiUsage.setClientCap", 
+  "locations.center.set", "locations.timeZone.set", "aiVoice.update", "aiVoice.setLocation", "aiUsage.setClientCap", 
   // SEO2: saving keywords to a list is free and additive
   "seo.lists.save",
   // SEO5: saving a site is free and additive
   "seo.sites.save",
+  // SEO17: creating the IndexNow key is free and additive
+  "seo.indexnow.setup",
 ]);
 
 export function destructiveHintFor(action: Pick<AnyAction, "name" | "kind">): boolean {
@@ -153,6 +164,7 @@ export const DIRECTORY_EXCLUDED: Readonly<Record<string, string>> = {
   "posts.deletePublished": REFUSED_TO_TOKENS,
   "posts.approveEdit": REFUSED_TO_TOKENS,
   "reviewReplies.approve": REFUSED_TO_TOKENS,
+  "reviews.setNoReply": "a person's decision: refused to every API token and connected app, even on a dry run (not just outside dryRun)",
   "reviewReplies.publish": REFUSED_TO_TOKENS,
   "reviewReplies.deletePublished": REFUSED_TO_TOKENS,
   "profile.approve": REFUSED_TO_TOKENS,

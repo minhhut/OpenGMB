@@ -38,9 +38,21 @@ export const SEO_PRICES = {
     docsUrl: "https://docs.dataforseo.com/v3/serp/google/organic/live/advanced/",
     verifiedOn: "2026-11-22",
   },
+  /**
+   * SEO18 business finder: Google Maps SERP, Live. "$0.002 per SERP (100 results)", and `depth` adds one base price per extra 100
+   * results (pricing page, read 2026-12-21). The docs page for the Live advanced endpoint was read on the same day.
+   */
+  mapsLive: {
+    perSerpUsd: 0.002,
+    resultsPerSerp: 100,
+    sourceUrl: "https://dataforseo.com/pricing/serp/google-maps-serp-api",
+    docsUrl: "https://docs.dataforseo.com/v3/serp/google/maps/live/advanced/",
+    verifiedOn: "2026-12-21",
+  },
 } as const;
 
 export const SEO_ENDPOINTS = {
+  mapsLive: "/v3/serp/google/maps/live/advanced",
   labsSuggestions: "/v3/dataforseo_labs/google/keyword_suggestions/live",
   labsIdeas: "/v3/dataforseo_labs/google/keyword_ideas/live",
   /** Labs Keyword Overview, Live; priced by the general Labs rule (SEO_PRICES.labs), verified 2026-11-13. */
@@ -175,4 +187,55 @@ export const SEO_PLANNER = {
   cacheDays: 7,
   historyShown: 10,
   languageCode: "en",
+} as const;
+
+/** SEO18 business finder (our own choices). One Maps SERP of up to `depth` results is one billed SERP while depth <= 100. */
+export const SEO_BUSINESSES = {
+  depth: 20,
+  /** Same zoom as the rank grid (GEOGRID_DEFAULTS.mapsZoom): about 8 km around the point. */
+  zoom: 13,
+  /** A repeat of the same search inside this window reopens the stored result at $0. */
+  cacheHours: 24,
+  /** A search that found nothing is reopened for this long only (free either way; this keeps repeats from spending our platform cap). */
+  emptyCacheHours: 1,
+  historyShown: 10,
+  languageCode: "en",
+  timeoutMs: 20_000,
+} as const;
+
+/**
+ * SEO17 IndexNow. External facts carry their source and the date they were read; the rest are our own choices.
+ * Read 2026-12-21: key 8 to 128 characters (a-z, A-Z, 0-9, dash); key file `https://<host>/<key>.txt` holding only the key (UTF-8);
+ * POST JSON {host, key, keyLocation?, urlList}; up to 10,000 URLs per post; URLs must belong to the host (else 422);
+ * 200 OK, 202 Accepted (key validation pending), 400 bad request, 403 key invalid (key file or key not found),
+ * 422 URLs not of the host or key not matching the schema, 429 too many requests. A submission to one engine is shared with all
+ * IndexNow engines (FAQ). 429: pause and retry after Retry-After. A 200 means received, not indexed.
+ */
+export const SEO_INDEXNOW = {
+  docsUrl: "https://www.indexnow.org/documentation",
+  faqUrl: "https://www.indexnow.org/faq",
+  verifiedOn: "2026-12-21",
+  endpoint: "https://api.indexnow.org/indexnow",
+  maxUrlsPerPost: 10_000,
+  keyMinLength: 8,
+  keyMaxLength: 128,
+  /** Our choices. */
+  generatedKeyLength: 32,
+  /**
+   * The same site is not submitted again inside this window. Our own choice: the FAQ says "avoid submitting the same URL many times a day"
+   * and gives 5 minutes as advice for resubmitting the same URL, and does not publish limits. 60 seconds is per SITE (not per URL) and only stops
+   * a loop or a double click; different pages of one site are a different matter from the same URL, and the person is told to send only pages
+   * that changed. Raise it if engines start answering 429.
+   */
+  minSecondsBetweenSubmits: 60,
+  /** One key file request or one post, per hop. */
+  timeoutMs: 5_000,
+  /** The whole submit call, across hosts: a host not started when it is spent is reported as too slow. */
+  deadlineMs: 25_000,
+  maxRedirects: 1,
+  /** The key file holds only the key; anything bigger is not a key file. */
+  keyFileMaxBytes: 4_096,
+  /** Hosts sent per call: each costs a key file check and a post, and the call runs in one transaction. */
+  maxHostsPerCall: 5,
+  userAgent: "OpenGMB-IndexNow/1.0 (checks the key file the site owner placed, then notifies search engines of changed pages)",
 } as const;

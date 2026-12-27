@@ -25,6 +25,7 @@ import {
   type ScheduleDraft,
   type Tone,
 } from "../lib/posts-lists";
+import { postWhere } from "../lib/time-format";
 import { useTimeFormat } from "./time-format-provider";
 import { SchedulePicker } from "./schedule-picker";
 import { PublishedEdit } from "./posts/published-edit";
@@ -79,6 +80,7 @@ function ScheduleForm({
   post,
   busy,
   writesOff,
+  canFixZone,
   locations,
   onSchedule,
   label,
@@ -86,6 +88,7 @@ function ScheduleForm({
   post: PostData;
   busy: boolean;
   writesOff: boolean;
+  canFixZone: boolean;
   locations: number;
   onSchedule: (input: Record<string, unknown>) => void;
   /** The button's text: "Schedule" for a legacy approved post, "Approve and post" while it waits for approval. */
@@ -93,7 +96,8 @@ function ScheduleForm({
 }) {
   const t = useTranslations("posts");
   const tf = useTimeFormat();
-  const zone = tf.zone(post.workspaceId);
+  const where = postWhere(post); // TZ1: the zone of the post's locations
+  const zone = tf.zone(where);
   // A time picked in Compose is kept on the draft: offer it, unless it has passed since.
   const picked = post.scheduledFor ? utcToWall(post.scheduledFor, zone) : "";
   const usable = picked !== "" && sendTimeProblem(t, picked, zone) === null;
@@ -132,7 +136,7 @@ function ScheduleForm({
     until,
     locations,
   };
-  const sentence = describeSchedule(t, draft, tf, post.workspaceId);
+  const sentence = describeSchedule(t, draft, tf, where);
 
   return (
     <fieldset className="flex flex-col gap-2 rounded-xl border border-border bg-muted p-3 text-sm">
@@ -154,6 +158,9 @@ function ScheduleForm({
           value={at}
           onChange={setAt}
           workspaceId={post.workspaceId}
+          zones={[post.timeZone]}
+          fixLocationId={post.targets[0]?.locationId ?? null}
+          canFixZone={canFixZone}
         />
       )}
       {mode === "recurring" && (
@@ -238,10 +245,12 @@ export function PostCard({
   initial,
   highlight = false,
   writesOff = false,
+  canFixZone = false,
 }: {
   initial: PostData;
   highlight?: boolean;
   writesOff?: boolean;
+  canFixZone?: boolean;
 }) {
   const router = useRouter();
   const t = useTranslations("posts");
@@ -370,6 +379,7 @@ export function PostCard({
           post={post}
           busy={busy}
           writesOff={writesOff}
+          canFixZone={canFixZone}
           locations={Number(locationsCell(t, post))}
           onSchedule={(input) =>
             act(() => posts_schedule(input), settled, t("card.publishingNote"))
@@ -383,6 +393,7 @@ export function PostCard({
           post={post}
           busy={busy}
           writesOff={writesOff}
+          canFixZone={canFixZone}
           locations={Number(locationsCell(t, post))}
           label={t("card.approve")}
           onSchedule={(input) => act(() => posts_approve(input), settled, t("card.publishingNote"))}

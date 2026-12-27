@@ -52,24 +52,27 @@ export function calendarGrid(month: string | undefined, tf: TimeFormat, ws?: str
     weeks,
     start: startOfZonedDay(dayKeyOf(startDay), zone),
     end: startOfZonedDay(dayKeyOf(endDay), zone),
+    // TZ1: entries land on days of their own zone, which can be a day ahead of or behind the client's: fetch a day more each side.
+    fetchFrom: new Date(startOfZonedDay(dayKeyOf(startDay), zone).getTime() - DAY_MS),
+    fetchTo: new Date(startOfZonedDay(dayKeyOf(endDay), zone).getTime() + DAY_MS),
     prev: shift(-1),
     next: shift(1),
   };
 }
 
-function Entry({ t, e, ws, wsId, tf }: { t: T; e: CalendarEntry; ws?: string; wsId?: string; tf: TimeFormat }) {
-  const aria = entryAria(t, e, tf, wsId);
+function Entry({ t, e, ws, tf }: { t: T; e: CalendarEntry; ws?: string; tf: TimeFormat }) {
+  const aria = entryAria(t, e, tf);
   if (e.kind === "google") {
     // Made on Google: no SynGMB post to open, so link to the post on Google when Google gave a link.
     const body = (
       <>
         <span aria-hidden>{KIND.google.glyph}</span>
         <span className="truncate font-medium">
-          {entryTime(e, tf, wsId)} {typeName(t, e.topicType)}
+          {entryTime(e, tf)} {typeName(t, e.topicType)}
         </span>
       </>
     );
-    const cls = `flex items-center gap-1 rounded px-1 py-0.5 text-xs ${KIND_CLASS.google}`;
+    const cls = `flex min-h-6 items-center gap-1 rounded px-1 py-0.5 text-xs ${KIND_CLASS.google}`;
     return e.searchUrl ? (
       <a href={e.searchUrl} target="_blank" rel="noreferrer" aria-label={aria} title={aria} className={cls}>
         {body}
@@ -85,11 +88,11 @@ function Entry({ t, e, ws, wsId, tf }: { t: T; e: CalendarEntry; ws?: string; ws
       href={postsHref({ view: "list", ws, post: e.postId })}
       aria-label={aria}
       title={aria}
-      className={`flex items-center gap-1 rounded px-1 py-0.5 text-xs ${KIND_CLASS[e.kind]}`}
+      className={`flex min-h-6 items-center gap-1 rounded px-1 py-0.5 text-xs ${KIND_CLASS[e.kind]}`}
     >
       <span aria-hidden>{KIND[e.kind].glyph}</span>
       <span className="truncate font-medium">
-        {entryTime(e, tf, wsId)} {typeName(t, e.topicType)}
+        {entryTime(e, tf)} {typeName(t, e.topicType)}
       </span>
     </Link>
   );
@@ -118,7 +121,7 @@ export function PostCalendar({
   today: string;
 }) {
   const g = calendarGrid(month, tf, workspaceId);
-  const cells = dayCells(t, entries, g.startKey, g.weeks, g.month, tf, workspaceId);
+  const cells = dayCells(t, entries, g.startKey, g.weeks, g.month, tf);
   const label = `${t(`cal.month.${Number(g.month.slice(5))}`)} ${g.month.slice(0, 4)}`;
   const zone = tf.label(workspaceId);
   return (
@@ -184,16 +187,16 @@ export function PostCalendar({
                     {d.num}
                   </span>
                   {d.visible.map((e) => (
-                    <Entry key={`${e.postId}-${e.occurrence}-${e.kind}`} t={t} e={e} ws={ws} wsId={workspaceId} tf={tf} />
+                    <Entry key={`${e.postId}-${e.occurrence}-${e.kind}`} t={t} e={e} ws={ws} tf={tf} />
                   ))}
                   {d.rest.length > 0 && (
                     <details className="flex flex-col gap-1">
-                      <summary className="cursor-pointer text-xs font-semibold text-brand-text">
+                      <summary className="min-h-6 cursor-pointer py-1 text-xs font-semibold text-brand-text">
                         {t("cal.more", { count: d.rest.length })}
                       </summary>
                       <div className="mt-1 flex flex-col gap-1">
                         {d.rest.map((e) => (
-                          <Entry key={`${e.postId}-${e.occurrence}-${e.kind}`} t={t} e={e} ws={ws} wsId={workspaceId} tf={tf} />
+                          <Entry key={`${e.postId}-${e.occurrence}-${e.kind}`} t={t} e={e} ws={ws} tf={tf} />
                         ))}
                       </div>
                     </details>

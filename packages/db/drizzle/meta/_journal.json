@@ -127,6 +127,41 @@
       "when": 1796483422689,
       "tag": "0017_marvelous_corsair",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796499488298,
+      "tag": "0018_majestic_cobalt_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796503538774,
+      "tag": "0019_low_captain_america",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796552030670,
+      "tag": "0020_striped_frank_castle",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796899815129,
+      "tag": "0021_dazzling_dexter_bennett",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797873441668,
+      "tag": "0022_abnormal_dark_beast",
+      "breakpoints": true
     }
   ]
 }

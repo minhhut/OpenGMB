@@ -42,6 +42,8 @@ export const EXTERNAL_EFFECT_ACTIONS: ReadonlySet<string> = new Set([
   "reviewReplies.publish",
   "reviewRequests.start",
   "webhooks.sendTest",
+  // SEO17: sends page web addresses to IndexNow (an outside service shared by search engines)
+  "seo.indexnow.submit",
   "workspaceSettings.update",
 ]);
 
@@ -58,6 +60,8 @@ export const INTERNAL_ACTIONS: ReadonlySet<string> = new Set([
   "seo.lists.remove",
   "seo.lists.refresh",
   "seo.serp.check",
+  // SEO18: a business search buys one DataForSEO Maps page (read-only on their side).
+  "seo.businesses.search",
   "seo.sites.save",
   "seo.sites.remove",
   "seo.sites.refresh",
@@ -68,6 +72,8 @@ export const INTERNAL_ACTIONS: ReadonlySet<string> = new Set([
   "seo.competitors.update",
   "seo.competitors.run",
   "seo.planner.run",
+  // SEO17: creating the key stays inside OpenGMB
+  "seo.indexnow.setup",
   "ai.draftPost",
   "ai.draftPostVariants",
   "ai.draftReplies",
@@ -79,6 +85,7 @@ export const INTERNAL_ACTIONS: ReadonlySet<string> = new Set([
   "aiVisibility.runNow",
   "aiVisibility.update",
   "aiVoice.update",
+  "aiVoice.setLocation",
   "aiSwitch.update",
   "aiNotice.acknowledge",
   "apiTokens.create",
@@ -109,6 +116,8 @@ export const INTERNAL_ACTIONS: ReadonlySet<string> = new Set([
   "locationPages.set",
   "locations.center.clearManual",
   "locations.center.set",
+  "locations.timeZone.reset",
+  "locations.timeZone.set",
   "locations.healthcheckSkip",
   "mcp.proposals.apply",
   "mcp.proposals.cancel",
@@ -151,6 +160,7 @@ export const INTERNAL_ACTIONS: ReadonlySet<string> = new Set([
   "reports.share.revoke",
   "reviewLinks.save",
   "reviewNotes.add",
+  "reviews.setNoReply",
   "reviewReplies.createDraft",
   "reviewReplies.reject",
   "reviewReplies.submit",

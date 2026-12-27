@@ -4,7 +4,8 @@ import { Check } from "lucide-react";
 import { aiBlockKey, guardrailLabel, statusLabel } from "../lib/labels";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { NO_ANSWER, whileBusy } from "../lib/busy";
 import {
   ai_draftReply,
   reviewReplies_approve,
@@ -130,12 +131,27 @@ export function ReplyPanel({
   initial,
   refreshOnChange = true,
   templates = [],
+  autoDraft = false,
+  hideAi = false,
+  onPosted,
+  saveAiDraft = false,
+  onBusy,
 }: {
   reviewId: string;
   googleReply: string | null;
   initial: ReplyData;
   refreshOnChange?: boolean;
   templates?: TemplateOption[];
+  /** OM5: start an AI draft as soon as the panel opens (the person already clicked "Draft with AI" on Home). */
+  autoDraft?: boolean;
+  /** OM5: no "Draft with AI" button, where AI replies are restricted for the location (FX15). */
+  hideAi?: boolean;
+  /** OM5: called as soon as the reply is approved (queued for Google, or sent to an approver), instead of waiting here for Google. */
+  onPosted?: (kind: "posted" | "waiting") => void;
+  /** OM5: keep an AI draft as soon as it is made (the person paid for it), so closing the editor does not lose it. */
+  saveAiDraft?: boolean;
+  /** Told whenever the panel is working (an AI draft being made and saved, a save, a post), so the page around it can wait. */
+  onBusy?: (busy: boolean) => void;
 }) {
   const tr = useTranslations("reviews");
   const tc = useTranslations("common");
@@ -151,6 +167,8 @@ export function ReplyPanel({
   const [ack, setAck] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [busy, setBusy] = useState(false);
+  // True only while an AI draft is being made and saved: the page around the panel waits for that, not for a post or a retry.
+  const [aiBusy, setAiBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [whyNotes, setWhyNotes] = useState<string[]>([]);
@@ -186,19 +204,23 @@ export function ReplyPanel({
       { ok: true; data: unknown } | { ok: false; error: { code: string; message: string } }
     >,
   ): Promise<T | null> {
-    setBusy(true);
     setError(null);
     setNote(null);
-    const r = await fn();
-    if (!r.ok) {
-      setBusy(false);
-      setError(actionErrorCode(r.error));
-      return null;
-    }
-    const out = r.data as T;
-    await reload();
-    setBusy(false);
-    return out;
+    const out = await whileBusy(
+      setBusy,
+      async () => {
+        const r = await fn();
+        if (!r.ok) {
+          setError(actionErrorCode(r.error));
+          return null;
+        }
+        const data = r.data as T;
+        await reload();
+        return data;
+      },
+      () => setError(NO_ANSWER),
+    );
+    return out ?? null;
   }
 
   async function poll(done: (d: ReplyData) => boolean) {
@@ -241,24 +263,32 @@ export function ReplyPanel({
     setChecked(null);
   }
 
-  /** Fill the editor with an AI draft. Nothing is saved: the draft goes through Check, Save and Submit like any text. */
+  /** Fill the editor with an AI draft. Nothing is saved unless `saveAiDraft` is set (Home's feed saves it at once); otherwise the draft goes through Check, Save and Submit like any text. */
   async function aiDraft() {
     if (body.trim() !== "" && !window.confirm(tr("reply.confirmReplaceAi"))) return;
     if (!(await notice.ready())) return;
-    setBusy(true);
     setError(null);
     setWhyNotes([]);
     setNote({ tone: "info", text: tr("reply.aiWorking") });
+    setAiBusy(true);
+    const done = await whileBusy(setBusy, () => aiDraftRun(), () => {
+      setNote(null);
+      setError(NO_ANSWER);
+    });
+    setAiBusy(false);
+    if (done) setNote({ tone: "info", text: tr("reply.aiFilled") });
+  }
+
+  /** The work of aiDraft; true when a draft was made. Runs inside whileBusy, so a throw cannot leave the panel busy. */
+  async function aiDraftRun(): Promise<boolean> {
     const r = await ai_draftReply({ reviewId });
     if (!r.ok) {
-      setBusy(false);
       setNote(null);
       setError(actionErrorCode(r.error));
-      return;
+      return false;
     }
     const d = r.data as { status: string; draft: string | null; blockedRuleIds: string[]; notes?: string[] };
     if (d.status !== "ok" || d.draft === null) {
-      setBusy(false);
       const aiKey = aiBlockKey(d.blockedRuleIds);
       setNote({
         tone: "bad",
@@ -266,7 +296,7 @@ export function ReplyPanel({
           ? tc(`aiBlock.${aiKey}`)
           : tr("reply.aiBlocked", { rules: d.blockedRuleIds.map((id) => guardrailLabel(id)).join(", ") }),
       });
-      return;
+      return false;
     }
     setComposing(true);
     setBody(d.draft);
@@ -275,8 +305,15 @@ export function ReplyPanel({
     const c = await reviewReplies_check({ reviewId, body: d.draft });
     setChecked(c.ok ? (c.data as GuardrailResult) : null);
     setAck(false);
-    setBusy(false);
-    setNote({ tone: "info", text: tr("reply.aiFilled") });
+    if (saveAiDraft && !open) {
+      const saved = await reviewReplies_createDraft({ reviewId, body: d.draft });
+      if (saved.ok) {
+        await reload();
+        setChecked(c.ok ? (c.data as GuardrailResult) : null);
+        setWhyNotes(d.notes ?? []);
+      } else setError(actionErrorCode(saved.error));
+    }
+    return true;
   }
 
   async function saveDraft() {
@@ -352,6 +389,7 @@ export function ReplyPanel({
     if (!open) return;
     const out = await act<{ reply: Reply }>(() => reviewReplies_approve({ id: open.id }));
     if (!out) return;
+    if (onPosted) return onPosted("posted");
     await settle();
   }
 
@@ -388,7 +426,13 @@ export function ReplyPanel({
     }
     if (r.kind === "waiting") {
       setBusy(false);
-      if (refreshOnChange) router.refresh();
+      if (onPosted) onPosted("waiting");
+      else if (refreshOnChange) router.refresh();
+      return;
+    }
+    if (onPosted) {
+      setBusy(false);
+      onPosted("posted");
       return;
     }
     await settle();
@@ -404,9 +448,24 @@ export function ReplyPanel({
     setNote(null);
   }
 
+  useEffect(() => {
+    onBusy?.(aiBusy);
+  }, [aiBusy, onBusy]);
+
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoDraft || autoStarted.current || open) return;
+    autoStarted.current = true;
+    void aiDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the panel opens
+  }, []);
+
   const status = open ? statusLabel(open.status) : null;
   return (
     <div
+      data-reply-panel
+      role="group"
+      tabIndex={-1}
       className="flex flex-col gap-3 rounded-xl border border-border bg-muted p-4"
       aria-label={tr("reply.label")}
     >
@@ -469,7 +528,7 @@ export function ReplyPanel({
                   : tr("reply.write")}
             </button>
           )}
-          {data.review.canDraft && (
+          {data.review.canDraft && !hideAi && (
             <button type="button" className={small} disabled={busy} onClick={aiDraft}>
               {tr("reply.draftWithAi")}
             </button>
@@ -516,7 +575,7 @@ export function ReplyPanel({
               }}
             />
           </label>
-          {(open === null || open.can.edit) && data.review.canDraft && (
+          {(open === null || open.can.edit) && data.review.canDraft && !hideAi && (
             <button type="button" className={`${small} self-start`} disabled={busy} onClick={aiDraft}>
               {tr("reply.draftWithAi")}
             </button>
@@ -631,6 +690,7 @@ export function ReplyPanel({
       {error && <ProblemNotice code={error} ctx="reply" onRetry={() => void reload()} busy={busy} />}
       {note && (
         <p
+          id={`reply-note-${reviewId}`}
           className={`rounded-lg px-3 py-2 text-sm font-semibold ${NOTE_TONE[note.tone]}`}
           aria-live="polite"
         >
