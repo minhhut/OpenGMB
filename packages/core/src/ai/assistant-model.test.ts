@@ -9,6 +9,22 @@ afterEach(() => {
 });
 
 describe("OpenAI-compatible assistant client", () => {
+  it("sends reasoning_effort with the tools only when OPENAI_REASONING_EFFORT is set", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { body: string }) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }), { status: 200 });
+    });
+    const ask = () =>
+      getAssistantModel()!({ model: "claude-haiku-5-5", system: "s", messages: [{ role: "user", content: "hi" }], tools: [], maxTokens: 10, timeoutMs: 1000 });
+    const base = { OPENAI_BASE_URL: "https://llm.example/v1", OPENAI_API_KEY: "k" };
+    setAiTestOverrides({ env: base });
+    await ask();
+    setAiTestOverrides({ env: { ...base, OPENAI_REASONING_EFFORT: "none" } });
+    await ask();
+    expect(bodies[0]).not.toHaveProperty("reasoning_effort");
+    expect(bodies[1]).toMatchObject({ reasoning_effort: "none" });
+  });
   it("translates assistant tool turns to and from Chat Completions format", async () => {
     setAiTestOverrides({
       env: {

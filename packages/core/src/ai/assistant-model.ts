@@ -40,7 +40,7 @@ export function getAssistantModel(
   if (openAiBaseUrl) {
     const key = env.OPENAI_API_KEY?.trim();
     return key
-      ? (req) => callOpenAiCompatibleChat(openAiBaseUrl, key, env.OPENAI_MODEL?.trim(), req)
+      ? (req) => callOpenAiCompatibleChat(openAiBaseUrl, key, env.OPENAI_MODEL?.trim(), req, env.OPENAI_REASONING_EFFORT?.trim())
       : null;
   }
   const key = env.ANTHROPIC_API_KEY?.trim();
@@ -53,6 +53,7 @@ async function callOpenAiCompatibleChat(
   key: string,
   model: string | undefined,
   req: ChatRequest,
+  reasoningEffort?: string,
 ): Promise<ChatResponse> {
   let res: Response;
   try {
@@ -72,6 +73,7 @@ async function callOpenAiCompatibleChat(
           },
         })),
         tool_choice: "auto",
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
       },
       req.timeoutMs,
     );
